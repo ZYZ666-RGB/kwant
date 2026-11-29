@@ -16,6 +16,7 @@ pub mod engine_login;
 pub mod auth;
 pub mod signin;
 pub mod continuity;
+pub mod mention_push;
 pub mod tool_words;
 pub mod memory_recall;
 pub mod fresh_eyes;
@@ -42,6 +43,7 @@ pub mod questions;
 pub mod activity;
 pub mod bot_status;
 pub mod human_steps;
+pub mod wall_tools;
 pub mod browser_pages;
 pub mod skills;
 pub mod spaces;
@@ -61,6 +63,11 @@ pub mod connection_suggest;
 pub mod bot_actions;
 pub mod quiz_draft_api;
 pub mod quizmaster_tools;
+pub mod santa_tool;
+pub mod desk_tool;
+pub mod pocket_make_tool;
+pub mod gather_tool;
+pub mod wall_tool;
 pub mod quizmaster_live;
 pub mod desk_turns;
 pub mod outsider_turns;
@@ -249,7 +256,8 @@ impl AppState {
             codex_login: Arc::new(engine_login::EngineLogin::system(crate::profiles::Engine::Codex)),
             grok_login: Arc::new(engine_login::EngineLogin::system(crate::profiles::Engine::Grok)),
             mcp_registry: Arc::new(crate::mcp::registry::McpRegistry::from_env()),
-            mcp_directory: Arc::default(),
+            // Find a tool's rows wait on disk, in the data folder, until they are a hit (perf-idle-memory A2)
+            mcp_directory: Arc::new(crate::mcp::directory::Directory::new(config_data_dir.join("cache"))),
             composio_api: Arc::new(crate::mcp::composio::ComposioApi::from_env()),
             credentials: Arc::new(crate::sandbox::vault::PasswordVault::open(&config_data_dir)),
             zombie: Default::default(),

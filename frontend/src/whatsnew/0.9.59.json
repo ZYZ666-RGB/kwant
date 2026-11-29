@@ -1,0 +1,18 @@
+{
+  "version": "0.9.59",
+  "date": "2026-11-28",
+  "highlights": [
+    {
+      "id": "teammate-needs-answer-card",
+      "title": "A teammate that still needs your answer says so",
+      "text": "When a teammate is done but still has a question for you, its card now reads \"needs your answer to finish\" in amber with a Go to it button, not a green \"finished\".",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "In a team job, the lead posts one reply and one notification per teammate result, not the same reply two or three times.",
+    "An account on a usage limit no longer looks like no account: no Getting started banner, and bots don't say \"Can't run\".",
+    "Notifications show a bot's question and choices, say who got a handed-on task, and say when a teammate is blocked."
+  ]
+}

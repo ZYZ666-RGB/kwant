@@ -17,14 +17,14 @@ mod chart;
 mod items;
 mod compose;
 mod files;
-mod pocket;
+pub(crate) mod pocket;
 mod present_result;
 mod recipe;
 mod selector;
 mod validate;
 mod verification;
 
-pub use compose::compute_for_message;
+pub use compose::{compute_for_message, pocket_results};
 pub use present_result::{tools as present_result_tools, handles as present_result_handles, call as present_result_call};
 pub use selector::{candidates, rank, PRIORITY};
 pub use validate::validate;
@@ -287,6 +287,26 @@ pub struct Pocket {
     /// pa11: the kit's line shown before anyone types (`pocket.notice`); absent on the wire when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// santa-create-from-chat: a Secret Santa's card (frontend `validSanta`), on kit `santa` only
+    /// and only there. Counts, first names and ticks from the kit's host view; never a match or a
+    /// question's words. Absent on the wire when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub santa: Option<serde_json::Value>,
+    /// desk-create-from-chat: a front desk's card (frontend `validDesk`), on kit `desk` only and
+    /// only there: the kit's host summary, its face and its own `join`. Counts, first names and
+    /// booking times; never a guest's words, a PIN or a key. Absent on the wire when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<serde_json::Value>,
+    /// party-card-and-results: an RSVP, sign-up or vote's card (frontend `validGather`), on kit
+    /// `gather` only and only there: the kit's host view (title and expires_at included) plus its
+    /// own `join` while open. First names, answers and counts; never a ballot. Absent when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gather: Option<serde_json::Value>,
+    /// party-card-and-results: a photo wall's card (frontend `validWall`), on kit `wall` only and
+    /// only there: the kit's host summary (counts, space, best ids). Never a photo list, a guest
+    /// id or a file size. Absent on the wire when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

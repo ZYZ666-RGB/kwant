@@ -1,0 +1,30 @@
+{
+  "version": "0.9.60",
+  "date": "2026-11-29",
+  "highlights": [
+    {
+      "id": "thread-waiting-once",
+      "title": "Waiting for your answer shows once",
+      "text": "When a bot needs your answer, the chat shows one strip with the question, Go to the question and Stop, not a second waiting banner on top.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "limit-wait-says-so",
+      "title": "A usage-limit wait says when it's back",
+      "text": "When a teammate hits a usage limit, its hand-off card says it waits for the limit and when it's back, and the retry notice uses your clock instead of UTC.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "inbox-question-job-and-time",
+      "title": "Inbox questions say which job they're for",
+      "text": "A teammate's question in the Inbox shows the job and lead under it, so with two jobs running you can tell them apart. A result that came after you answered shows when it arrived.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "A lead that hands work on with an @mention now says who got the task in its notification, not \"replied\"."
+  ]
+}

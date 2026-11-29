@@ -40,11 +40,11 @@ impl Retention {
     /// When the data goes, if that is known yet: at creation `ended_at` is `None`.
     pub fn expires_at(&self, spec: &Value, ended_at: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
         match *self {
-            Retention::AfterEnd { days } | Retention::AfterLastMessage { days } => ended_at.map(|t| t + Duration::days(days)),
+            Retention::AfterEnd { days } | Retention::AfterLastMessage { days } => ended_at.map(|t| plus_days(t, days)),
             Retention::AtEnd => ended_at,
             Retention::AfterDate { fields, days } => match fields.iter().find_map(|f| spec_date(spec.get(*f)?)) {
-                Some(date) => Some(date + Duration::days(days)),
-                None => ended_at.map(|t| t + Duration::days(days)),
+                Some(date) => Some(plus_days(date, days)),
+                None => ended_at.map(|t| plus_days(t, days)),
             },
         }
     }
@@ -67,6 +67,12 @@ pub fn spec_date(v: &Value) -> Option<DateTime<Utc>> {
         return Some(t.with_timezone(&Utc));
     }
     NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()?.and_hms_opt(23, 59, 59).map(|t| t.and_utc())
+}
+
+/// `t` + `days`. A date at the far end of chrono's range (a spec's `+262142-12-31`) can't take
+/// another week: then the data goes at `t` itself, sooner rather than never, and nothing panics.
+fn plus_days(t: DateTime<Utc>, days: i64) -> DateTime<Utc> {
+    Duration::try_days(days).and_then(|d| t.checked_add_signed(d)).unwrap_or(t)
 }
 
 /// What a kit declares for one spec (a kit may differ by spec: a class quiz keeps nothing).
@@ -118,11 +124,14 @@ pub struct KitCtx<'a> {
     pub players: &'a [Player],
     pub now: DateTime<Utc>,
     pub events: Vec<KitEvent>,
+    /// secret-ballot-unlinkable F2: this change dropped a secret (a vote's ballot salt). After
+    /// saving it the core wipes the database's old copies of the row ([`super::Hub::wipe_soon`]).
+    pub forgot: bool,
 }
 
 impl<'a> KitCtx<'a> {
     pub fn new(spec: &'a Value, players: &'a [Player], now: DateTime<Utc>) -> Self {
-        Self { spec, players, now, events: Vec::new() }
+        Self { spec, players, now, events: Vec::new(), forgot: false }
     }
 
     pub fn player(&self, id: &str) -> Option<&Player> {
@@ -191,6 +200,13 @@ pub trait Kit: Send + Sync + 'static {
     fn ticks_unwatched(&self) -> bool {
         false
     }
+    /// Brings a stored state up to a privacy rule that came after it was saved (secret-ballot-
+    /// unlinkable: a vote closed by an older version still keeps its ballots' salt). The sweeper
+    /// calls it once a minute for each pocket of a kit in [`super::SCRUBS`], open or ended, and
+    /// saves the state when it returns `true`. Nothing by default.
+    fn scrub(&self, _state: &mut Value) -> bool {
+        false
+    }
     /// `true` when guests come back over days or weeks, so the link must keep working: such a
     /// pocket is never offered a quick tunnel (a new address per start), only own https, Funnel
     /// or Same Wi-Fi (pa6).
@@ -238,6 +254,18 @@ pub trait Kit: Send + Sync + 'static {
     fn finished(&self, _state: &Value) -> bool {
         false
     }
+    /// The words for who took part in the ended line, `(one, many)`: "player"/"players" by
+    /// default; Secret Santa says "person"/"people" (Mira's UX pass Minor e).
+    fn taking_part(&self) -> (&'static str, &'static str) {
+        ("player", "players")
+    }
+    /// party-card-and-results (Mira's office-party pass m1): the ended line's outcome in the
+    /// kit's own words, said instead of "N players took part." (a decided vote: "Winter
+    /// wonderland wins with 6 of 8."; a photo wall: "12 photos on the wall."). Counts and
+    /// option names only, never a guest's name. `None` (the default): the [`Self::taking_part`] count.
+    fn ended_line(&self, _ctx: &KitCtx, _state: &Value) -> Option<String> {
+        None
+    }
     /// pa7: the results the person's chat gets once the pocket has ended, in the `results` shape
     /// of the chat's pocket card (Pixel's pa4/impl.md "PocketBlock"): `{teams: [{name, players,
     /// points, palette, members}] (1-12, best first), margin, missed, near_misses,
@@ -254,6 +282,11 @@ pub trait Kit: Send + Sync + 'static {
     /// pa13a: `true` when guests mustn't learn about each other at all, not even how many there
     /// are (the front desk): the public facts then carry no player count.
     fn private_guests(&self) -> bool {
+        false
+    }
+    /// desk-inbox-rows-server: once, as the pocket ends (under its lock, before the state is
+    /// frozen): the kit may note what the end left behind. `true` when it changed `state`.
+    fn on_end(&self, _ctx: &KitCtx, _state: &mut Value) -> bool {
         false
     }
     /// pa13a: `true` when a bot answers guests (the front desk): the core then refuses a spec
@@ -294,6 +327,11 @@ pub trait Kit: Send + Sync + 'static {
     }
 }
 
+/// pa12 "Make your own": the kit for pockets a bot made (spec `made/1`, [`super::made`]). It needs
+/// `pocket_make` on as well as `pocket_apps` (see `super::Switch`), so `pocket_apps=on` alone
+/// turns on [`plain_kit_ids`], not every id in [`kit_ids`].
+pub const MADE_ID: &str = "made";
+
 /// The kit registered under `id`. `test` exists only in debug builds or with
 /// `KWNT_POCKET_TEST_KIT=1` (QA on a release image).
 pub fn kit(id: &str) -> Option<&'static dyn Kit> {
@@ -305,13 +343,20 @@ pub fn kit(id: &str) -> Option<&'static dyn Kit> {
         super::wall::ID => Some(&super::wall::Wall),
         super::desk::ID => Some(&super::desk::Desk),
         super::queue::ID => Some(&super::queue::Queue),
+        MADE_ID => Some(&super::made::Made),
         _ => None,
     }
 }
 
 /// Every kit id this build can make a pocket with.
 pub fn kit_ids() -> Vec<&'static str> {
-    ["test", crate::kits::quiz::KIT_ID, super::santa::ID, super::gather::ID, super::wall::ID, super::desk::ID, super::queue::ID].into_iter().filter(|id| kit(id).is_some()).collect()
+    ["test", crate::kits::quiz::KIT_ID, super::santa::ID, super::gather::ID, super::wall::ID, super::desk::ID, super::queue::ID, MADE_ID].into_iter().filter(|id| kit(id).is_some()).collect()
+}
+
+/// Every kit id but [`MADE_ID`] (pa12 L2): what `pocket_apps=on` turns on by itself and what
+/// Settings lists, since `made` has its own switch, `pocket_make`.
+pub fn plain_kit_ids() -> Vec<&'static str> {
+    kit_ids().into_iter().filter(|id| *id != MADE_ID).collect()
 }
 
 fn test_kit_allowed() -> bool {
@@ -463,6 +508,10 @@ mod tests {
         assert_eq!(santa.expires_at(&json!({ "gift_on": "2026-12-18" }), None).unwrap().to_rfc3339(), "2026-12-25T23:59:59+00:00");
         assert_eq!(santa.expires_at(&json!({}), None), None);
         assert_eq!(santa.expires_at(&json!({}), Some(end)), Some(end + Duration::days(7)));
+        // pa12 L2 QA N1: the last date chrono parses can't take 7 more days; no panic, it goes then
+        let far = json!({ "reveal_at": "+262142-12-31" });
+        assert_eq!(santa.expires_at(&far, None), spec_date(&far["reveal_at"]));
+        assert_eq!(Retention::AfterEnd { days: 7 }.expires_at(&far, Some(DateTime::<Utc>::MAX_UTC)), Some(DateTime::<Utc>::MAX_UTC));
     }
 
     #[test]

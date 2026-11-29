@@ -259,6 +259,20 @@ export interface RecipeBlock extends BlockCommon<'recipe'> {
 /** Pocket apps (pa4): where a pocket is in its life. `paused` is a flag on `live`, not a state. */
 export type PocketState = 'writing' | 'checking' | 'dry_run_stopped' | 'ready' | 'live' | 'ended';
 export type PocketJoinMode = 'wifi' | 'anywhere';
+/** The quick tunnel's state as the box reports it on `GET /api/pockets/:code` (never in the chat block). */
+export type PocketTunnelState = 'off' | 'starting' | 'on' | 'failed';
+/**
+ * How friends join. The chat block carries mode and the two URLs (null today: the server leaves them out of the card);
+ * the quiz card's live read adds `wifi_note` ("this_computer_only" on a box bound to 127.0.0.1) and the tunnel.
+ */
+export interface PocketJoinInfo {
+  mode: PocketJoinMode;
+  wifi_url: string | null;
+  anywhere_url: string | null;
+  quick_tunnel?: boolean;
+  wifi_note?: string | null;
+  tunnel?: { state: PocketTunnelState; note: string | null };
+}
 export interface PocketRound {
   /** "Round 1" */
   label: string;
@@ -348,7 +362,14 @@ export interface SantaInfo {
   /** Why the rules leave someone with no one (Santa needs_you); plain text from the box. */
   blocked: string | null;
   /** How people join: own https, else Tailscale Funnel, else Same Wi-Fi. Never a quick tunnel. */
-  join: { mode: 'anywhere' | 'wifi' | 'none'; anywhere_kind: 'https' | 'funnel' | null; anywhere_url: string | null; wifi_url: string | null } | null;
+  join: {
+    mode: 'anywhere' | 'wifi' | 'none';
+    anywhere_kind: 'https' | 'funnel' | null;
+    anywhere_url: string | null;
+    wifi_url: string | null;
+    /** The box's Wi-Fi note: `this_computer_only` when it is bound to 127.0.0.1 (src/pocket/address.rs). */
+    wifi_note?: string | null;
+  } | null;
 }
 
 /** pa10b: the gather kit's three faces on one engine. */
@@ -375,6 +396,8 @@ export interface GatherSlot {
   cap: number;
   /** Who's in, with their note ("lentil stew"), in join order. */
   who: Array<{ name: string; avatar: string | null; note: string | null }>;
+  /** How many are in. Can be more than `who` once the names are deleted (an ended card keeps the count). */
+  filled: number;
   /** First names on this slot's FIFO waiting list, first in line first. */
   waiting: string[];
   waiting_count: number;
@@ -434,8 +457,10 @@ export interface GatherInfo {
   deletes_on: string;
   /** The host's first name ("Oleks"), for "Tie: Oleks picks". */
   host_name: string | null;
-  /** Members see names and Yes / Maybe / No (RSVP) or the live count after voting (vote). */
+  /** Members see names and Yes / Maybe / No (RSVP). A vote shows no count until it closes (secret-ballot-unlinkable). */
   show_names: boolean;
+  /** RSVP / sign-up host view: people who answered before the host turned names on and are still unnamed to guests (#1324). 0 when missing. */
+  names_hidden: number;
   /** Members on the host's list; null without a list. */
   members: number | null;
   /** Listed members who haven't answered or voted. */
@@ -499,6 +524,8 @@ export interface DeskGuest {
   delete_on: string | null;
   /** pa13b, a booking desk's hand-off that names a time the host hasn't listed ("2026-12-01T18:00"); else null. */
   ask_slot_start?: string | null;
+  /** desk-needs-you-buttons: "request" (a yes/no ask: Yes fits) or "daily_cap"; absent on a plain hand-off. */
+  ask?: 'request' | 'daily_cap';
 }
 export type DeskFrom = 'guest' | 'bot' | 'host' | 'note';
 /** One message in a guest's conversation (`?view=guest:<id>` → `conversation.messages`). */
@@ -568,6 +595,8 @@ export interface DeskInfo {
   mode?: 'guide' | 'booking';
   /** pa13b: the times, when mode is "booking"; else null. */
   booking?: DeskBooking | null;
+  /** desk-needs-you-buttons: the host actions the server lists (`book` turns on "Book a time for…"); absent: none assumed. */
+  actions?: string[];
 }
 
 /** pa11b queue: one ticket on the host's list (Vega's host view `tickets`: waiting, called, and skipped ones still inside
@@ -684,7 +713,7 @@ export interface PocketBlock extends BlockCommon<'pocket'> {
   /** Live: the game so far. */
   live: { players: number; teams: number; leader: { name: string; points: number } | null; now: string | null; palettes: string[] } | null;
   /** Ready and live: how friends join. A URL that isn't known yet is null. */
-  join: { mode: PocketJoinMode; wifi_url: string | null; anywhere_url: string | null; quick_tunnel?: boolean } | null;
+  join: PocketJoinInfo | null;
   /** pa11: the class quiz's own line (`pocket.notice`), shown as is. Absent on a normal quiz. */
   notice?: string;
   /** Ended: "10:12 PM", the winner, the stats line, the deletion date ("Fri, Dec 4"). */

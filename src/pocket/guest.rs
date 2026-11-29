@@ -22,9 +22,10 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -71,6 +72,8 @@ async fn not_found() -> Response {
 
 /// Off means 404 for everything; a foreign Origin on a write or a WebSocket is refused; a
 /// method a path doesn't take is 404 too; every answer gets the safety headers.
+/// (A `made` pocket while "Make your own" is off is hidden in [`pocket`], after the code is
+/// decoded, so every route answers it as a missing code.)
 async fn gate(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let mut res = if !state.pocket.on.load(Ordering::SeqCst) {
         PocketError::not_found().into_response()
@@ -144,11 +147,18 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).map(str::trim)
 }
 
+/// Every guest route starts here (or in [`host_as`], which calls it), with the code as the
+/// router decoded it. pa12 L1: a `made` pocket while "Make your own" is off answers exactly like a
+/// code that doesn't exist (QA D1: a check on the raw path missed `%61bcdef`).
 async fn pocket(state: &AppState, code: &str) -> PResult<Arc<Snapshot>> {
     if !keys::valid_code(code) {
         return Err(PocketError::not_found());
     }
-    super::snapshot(state, code).await?.ok_or_else(PocketError::not_found)
+    let s = super::snapshot(state, code).await?.ok_or_else(PocketError::not_found)?;
+    if super::made_off(state, &s).await {
+        return Err(PocketError::not_found());
+    }
+    Ok(s)
 }
 
 fn signed_out() -> PocketError {
@@ -223,6 +233,11 @@ const PAGE_INDEX: &str = "index.html";
 /// The page's boot slot: the server swaps `null` for this visitor's first state.
 const BOOT_SLOT: &str = r#"<script type="application/json" id="pocket-boot">null</script>"#;
 const BOOT_OPEN: &str = r#"<script type="application/json" id="pocket-boot">"#;
+/// The guest build's manifest (santa-first-screen-preload): which files each lazy chunk needs.
+/// Not a page file: `/p/_a/` never serves `.json` (`page_file_type`).
+const PAGE_MANIFEST: &str = "manifest.json";
+/// Where the page's files are served (the guest build's `base`).
+const PAGE_FILES: &str = "/p/_a/";
 
 fn page_asset(name: &str) -> Option<Cow<'static, [u8]>> {
     crate::embedded::Assets::get(&format!("{PAGE_DIR}{name}")).map(|f| f.data)
@@ -267,6 +282,91 @@ pub fn fill_boot(index: &str, boot: &Value) -> String {
     }
 }
 
+/// The kits with a phone chunk of their own, and that chunk's source file as the guest build's
+/// manifest names it (the same file frontend/guest/src/main.ts imports for the kit). The quiz is
+/// in the entry. The TV screen and the host remote are picked by the link's `#fragment`, which
+/// never reaches the server, so their pages get the same links as the kit's phones.
+const KIT_CHUNKS: [(&str, &str); 5] = [
+    ("santa", "src/santa/app.ts"),
+    ("wall", "src/wall/wall.ts"),
+    ("gather", "src/gather/app.ts"),
+    ("desk", "src/desk/desk.ts"),
+    ("queue", "src/queue/queue.ts"),
+];
+
+/// A file name that goes into an `href` as is: one of the page's own files, plain characters only.
+fn preload_name_ok(name: &str) -> bool {
+    page_file_name_ok(name) && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// The `<link>`s that let a phone fetch a kit's chunk beside the entry instead of after it: a
+/// modulepreload for the kit's chunk and each chunk it imports, and a style preload for their CSS
+/// (`crossorigin`, as the entry's own preloader asks for them, so the browser reuses them). Files
+/// the page already names (the entry and its CSS) and lazy imports are left out. Every name comes
+/// from the build's manifest and only plain file names pass, so nothing a host or guest typed can
+/// reach these links. Empty when the manifest doesn't know the chunk.
+pub fn kit_preload_links(manifest: &Value, index: &str, src: &str) -> String {
+    let (mut scripts, mut styles) = (Vec::new(), Vec::new());
+    let mut seen = HashSet::new();
+    let mut todo = vec![src];
+    while let Some(key) = todo.pop() {
+        let Some(chunk) = manifest.get(key).filter(|_| seen.insert(key)) else { continue };
+        // The page's own entry is already there (and so is everything it imports)
+        if chunk.get("isEntry").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let names = |field: &str| chunk.get(field).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+        scripts.extend(chunk.get("file").and_then(Value::as_str));
+        styles.extend(names("css"));
+        // Static imports only, in order; a dynamic import stays lazy
+        todo.extend(names("imports").rev());
+    }
+    let mut out = String::new();
+    let mut named = HashSet::new();
+    let script = r#"rel="modulepreload""#;
+    let style = r#"rel="preload" as="style""#;
+    for (name, rel) in scripts.into_iter().map(|n| (n, script)).chain(styles.into_iter().map(|n| (n, style))) {
+        let href = format!("{PAGE_FILES}{name}");
+        if !preload_name_ok(name) || index.contains(&format!("\"{href}\"")) || !named.insert(name) {
+            continue;
+        }
+        out.push_str(&format!(r#"<link {rel} crossorigin href="{href}">"#));
+    }
+    out
+}
+
+/// Each kit's preload links for this page, from the build's manifest. Empty without a manifest or
+/// with one that doesn't parse (an older build), so the page goes out as before.
+pub fn kit_preloads_from(manifest: Option<&[u8]>, index: &str) -> HashMap<&'static str, String> {
+    let Some(manifest) = manifest.and_then(|m| serde_json::from_slice::<Value>(m).ok()) else {
+        return HashMap::new();
+    };
+    KIT_CHUNKS
+        .iter()
+        .map(|(kit, src)| (*kit, kit_preload_links(&manifest, index, src)))
+        .filter(|(_, links)| !links.is_empty())
+        .collect()
+}
+
+/// This build's preload links per kit, worked out once.
+fn kit_preloads() -> &'static HashMap<&'static str, String> {
+    static LINKS: OnceLock<HashMap<&'static str, String>> = OnceLock::new();
+    LINKS.get_or_init(|| match page_asset(PAGE_INDEX) {
+        Some(index) => kit_preloads_from(page_asset(PAGE_MANIFEST).as_deref(), &String::from_utf8_lossy(&index)),
+        None => HashMap::new(),
+    })
+}
+
+/// The page for a live code: the kit's preload links just before the build's `</head>`, then the
+/// boot. The links go in first, so the `</head>` found is the build's own, never one in the boot.
+/// No links (the quiz, an older build) or no `</head>`: exactly `fill_boot`'s page.
+pub fn live_page(index: &str, links: &str, boot: &Value) -> String {
+    match index.find("</head>").filter(|_| !links.is_empty()) {
+        Some(at) => fill_boot(&format!("{}{links}{}", &index[..at], &index[at..]), boot),
+        None => fill_boot(index, boot),
+    }
+}
+
 fn html_response(status: StatusCode, body: String) -> Response {
     let mut res = (status, Html(body)).into_response();
     let h = res.headers_mut();
@@ -286,16 +386,36 @@ async fn boot_state(state: &AppState, s: &Snapshot, code: &str, headers: &Header
     }
 }
 
+/// The boot of the page for a code with no pocket behind it (deleted, expired, never made or
+/// malformed). Nothing else: the code is unknown, so the page names no kit, host or title.
+pub fn gone_boot() -> Value {
+    json!({ "gone": true })
+}
+
+/// The 404 page for a code with no pocket (santa-gone-page): the guest bundle with the gone boot,
+/// so the guest sees a proper "This page has ended" screen; a build without the bundle keeps the
+/// bare placeholder. `index` is the bundle's page (tests pass their own).
+pub fn gone_response(index: Option<Cow<'static, [u8]>>) -> Response {
+    match index {
+        Some(index) => html_response(StatusCode::NOT_FOUND, fill_boot(&String::from_utf8_lossy(&index), &gone_boot())),
+        None => html_response(StatusCode::NOT_FOUND, placeholder("Not found", "There's no pocket app here.")),
+    }
+}
+
 /// `GET /p/<code>`: pa5's page with the boot filled in, or a placeholder when this build has no
-/// page. 404 for a malformed or unknown code.
+/// page. 404 for a malformed or unknown code, with the page's gone screen.
 async fn page(State(state): State<AppState>, Path(code): Path<String>, headers: HeaderMap) -> Response {
     let s = match pocket(&state, &code).await {
         Ok(s) => s,
-        Err(_) => return html_response(StatusCode::NOT_FOUND, placeholder("Not found", "There's no pocket app here.")),
+        Err(e) if e.status == StatusCode::NOT_FOUND => return gone_response(page_asset(PAGE_INDEX)),
+        // The box couldn't read its own database: the pocket may well be there, so never say it was deleted
+        Err(e) => return html_response(e.status, placeholder("Try again", "Something went wrong on the host's computer. Reload in a moment.")),
     };
     if let Some(index) = page_asset(PAGE_INDEX) {
         let boot = boot_state(&state, &s, &code, &headers).await;
-        return html_response(StatusCode::OK, fill_boot(&String::from_utf8_lossy(&index), &boot));
+        // santa-first-screen-preload: the kit's chunk starts with the entry, not one hop after it
+        let links = kit_preloads().get(s.row.kit.as_str()).map_or("", String::as_str);
+        return html_response(StatusCode::OK, live_page(&String::from_utf8_lossy(&index), links, &boot));
     }
     let line = if s.row.state == crate::db::pocket::ENDED { "This pocket app has ended." } else { "This pocket app's page is on its way." };
     html_response(StatusCode::OK, placeholder(&s.row.title, line))
@@ -339,31 +459,91 @@ pub fn page_file_name_ok(name: &str) -> bool {
 
 /// One of the page's files, through `lookup` (the build's files; tests pass their own).
 pub fn page_file_response(name: &str, lookup: impl Fn(&str) -> Option<Cow<'static, [u8]>>) -> Response {
+    page_file_response_for(name, lookup, false)
+}
+
+/// `page_file_response` for a phone that may take gzip (`accepts_gzip`). santa-first-screen-preload: on
+/// slow 4G Santa's first screen is mostly bytes (entry, style, kit chunk: 124 KB raw, about 40 KB gzipped).
+pub fn page_file_response_for(name: &str, lookup: impl Fn(&str) -> Option<Cow<'static, [u8]>>, gzip_ok: bool) -> Response {
     let (true, Some(mime)) = (page_file_name_ok(name), page_file_type(name)) else {
         return PocketError::not_found().into_response();
     };
     let Some(data) = lookup(name) else {
         return PocketError::not_found().into_response();
     };
-    let mut res = (StatusCode::OK, data.into_owned()).into_response();
+    let text = page_file_gzips(name);
+    let gz = if gzip_ok && text { gzipped_page_file(name, &data) } else { None };
+    let zipped = gz.is_some();
+    let mut res = match gz {
+        Some(body) => (StatusCode::OK, body).into_response(),
+        None => (StatusCode::OK, data.into_owned()).into_response(),
+    };
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     // Names carry a content hash, so a file never changes under its name
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+    if text {
+        // The same name answers gzipped or not, so a cache in between keys on what the phone takes
+        h.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    if zipped {
+        h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
     res
+}
+
+/// Scripts, styles and SVG are text; fonts and photos are compressed already.
+fn page_file_gzips(name: &str) -> bool {
+    matches!(name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref(), Some("js" | "mjs" | "css" | "svg"))
+}
+
+/// Whether the phone's `Accept-Encoding` names gzip without refusing it (`gzip;q=0`).
+pub fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers.get_all(header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).any(|part| {
+        let mut params = part.split(';');
+        let gzip = params.next().is_some_and(|coding| coding.trim().eq_ignore_ascii_case("gzip"));
+        let refused = params.any(|p| {
+            let p = p.trim();
+            let q = p.strip_prefix("q=").or_else(|| p.strip_prefix("Q="));
+            q.is_some_and(|q| q.trim().parse::<f32>().is_ok_and(|q| q <= 0.0))
+        });
+        gzip && !refused
+    })
+}
+
+/// A file of the build, gzipped once per process (names carry a content hash, so the bytes behind a name never
+/// change). `None` when gzip doesn't make it smaller: the file goes out as it is. Only names the build has reach
+/// here, so the cache holds at most one entry per file in the build.
+fn gzipped_page_file(name: &str, data: &[u8]) -> Option<axum::body::Bytes> {
+    static GZIPPED: OnceLock<std::sync::Mutex<HashMap<String, Option<axum::body::Bytes>>>> = OnceLock::new();
+    let cache = GZIPPED.get_or_init(Default::default);
+    if let Some(hit) = cache.lock().ok()?.get(name) {
+        return hit.clone();
+    }
+    let gz = gzip(data).filter(|gz| gz.len() < data.len()).map(axum::body::Bytes::from);
+    cache.lock().ok()?.insert(name.to_owned(), gz.clone());
+    gz
+}
+
+fn gzip(data: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write;
+    let mut gz = flate2::write::GzEncoder::new(Vec::with_capacity(data.len() / 2), flate2::Compression::best());
+    gz.write_all(data).ok()?;
+    gz.finish().ok()
 }
 
 /// `GET /p/_a/<file>`: the page's hashed scripts, styles and fonts. Can't meet a pocket code:
 /// codes never contain `_`.
-async fn page_file(Path(file): Path<String>) -> Response {
-    page_file_response(&file, page_asset)
+async fn page_file(headers: HeaderMap, Path(file): Path<String>) -> Response {
+    page_file_response_for(&file, page_asset, accepts_gzip(&headers))
 }
 
 /// The public facts anyone with the link sees before joining (`info`, and the page's boot
 /// without a seat): `{api, pocket, view}`, where `view` is the kit's `lobby` (or `null`).
 /// No names, no guest text.
 pub fn public_json(s: &Snapshot) -> Value {
-    let view = s.kit().map_or(Value::Null, |k| k.lobby(&KitCtx::new(&s.spec, &s.players, Utc::now()), &s.kit_state));
+    let mut view = s.kit().map_or(Value::Null, |k| k.lobby(&KitCtx::new(&s.spec, &s.players, Utc::now()), &s.kit_state));
+    super::wall_pick::fill_delete_on(s, &mut view);
     json!({ "api": super::API_VERSION, "pocket": super::pocket_json(s), "view": view })
 }
 
@@ -759,6 +939,12 @@ async fn serve_ws(mut socket: WebSocket, state: AppState, code: String, who: WsW
                 }
             },
             _ = ping.tick() => {
+                // pa12 L1: "Make your own" turned off closes a made pocket's open sockets too
+                if super::hidden(&state, &code).await {
+                    let _ = socket.send(Message::Text(json!({ "type": "gone" }).to_string())).await;
+                    let _ = socket.send(Message::Close(None)).await;
+                    return;
+                }
                 if socket.send(Message::Ping(Vec::new())).await.is_err() {
                     return;
                 }
@@ -812,6 +998,102 @@ mod tests {
         }
     }
 
+    /// santa-first-screen-preload: text files that compress, under names no other test uses (the gzip cache is
+    /// per name, like the build's hashed files).
+    fn big_files(name: &str) -> Option<Cow<'static, [u8]>> {
+        let body = match name {
+            "g-gz1.js" => "export const santa = () => document.title;\n".repeat(200),
+            "g-gz2.css" => ".card{padding:1rem;border-radius:12px}\n".repeat(200),
+            "g-gz3.svg" => "<svg><path d=\"M0 0L10 10\"/></svg>\n".repeat(50),
+            "g-gz4.js" => "x".to_owned(),
+            "inter-gz5.woff2" => "wOF2".repeat(500),
+            _ => return None,
+        };
+        Some(Cow::Owned(body.into_bytes()))
+    }
+
+    fn gunzip(bytes: &[u8]) -> Vec<u8> {
+        use std::io::Read;
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(bytes).read_to_end(&mut out).unwrap();
+        out
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_takes_gzip_gets_scripts_and_styles_gzipped() {
+        for (name, mime) in [("g-gz1.js", "application/javascript; charset=utf-8"), ("g-gz2.css", "text/css; charset=utf-8"), ("g-gz3.svg", "image/svg+xml")] {
+            let raw = big_files(name).unwrap().into_owned();
+            // Twice: the second answer comes from the cache and is the same
+            for _ in 0..2 {
+                let res = page_file_response_for(name, big_files, true);
+                assert_eq!(res.status(), StatusCode::OK, "{name}");
+                assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip", "{name}");
+                assert_eq!(res.headers()[header::VARY], "accept-encoding", "{name}");
+                assert_eq!(res.headers()[header::CONTENT_TYPE], mime);
+                assert_eq!(res.headers()[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+                let body = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+                assert!(body.len() * 4 < raw.len(), "{name}: {} of {}", body.len(), raw.len());
+                assert_eq!(gunzip(&body), raw, "{name}");
+            }
+            // A phone that doesn't take gzip gets the file as it is, still marked as varying
+            let res = page_file_response_for(name, big_files, false);
+            assert!(res.headers().get(header::CONTENT_ENCODING).is_none(), "{name}");
+            assert_eq!(res.headers()[header::VARY], "accept-encoding", "{name}");
+            assert_eq!(to_bytes(res.into_body(), usize::MAX).await.unwrap(), raw);
+        }
+        // A font is never gzipped, and a file gzip doesn't shrink goes out as it is
+        for name in ["inter-gz5.woff2", "g-gz4.js"] {
+            let res = page_file_response_for(name, big_files, true);
+            assert_eq!(res.status(), StatusCode::OK, "{name}");
+            assert!(res.headers().get(header::CONTENT_ENCODING).is_none(), "{name}");
+            assert_eq!(to_bytes(res.into_body(), usize::MAX).await.unwrap(), big_files(name).unwrap().into_owned(), "{name}");
+        }
+        assert!(page_file_response_for("inter-gz5.woff2", big_files, true).headers().get(header::VARY).is_none());
+        // gzip never opens a name the folder doesn't serve
+        for name in ["index.html", "../g-gz1.js", "g-missing.js", "manifest.json"] {
+            let res = page_file_response_for(name, big_files, true);
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{name}");
+            assert!(res.headers().get(header::CONTENT_ENCODING).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn accept_encoding_is_read_as_browsers_send_it() {
+        let takes = |values: &[&str]| {
+            let mut h = HeaderMap::new();
+            for v in values {
+                h.append(header::ACCEPT_ENCODING, HeaderValue::from_str(v).unwrap());
+            }
+            accepts_gzip(&h)
+        };
+        let yes: [&[&str]; 6] = [&["gzip, deflate, br"], &["br, GZIP"], &["gzip;q=0.5"], &["deflate", "gzip"], &["br;q=1.0, gzip; q=0.8"], &["gzip;q=x"]];
+        for yes in yes {
+            assert!(takes(yes), "{yes:?}");
+        }
+        let no: [&[&str]; 9] = [&[], &[""], &["br"], &["identity"], &["x-gzip"], &["gzip;q=0"], &["deflate, gzip; Q=0.000"], &["*"], &["gzipped"]];
+        for no in no {
+            assert!(!takes(no), "{no:?}");
+        }
+    }
+
+    /// santa-gone-page: the gone page is the bundle with exactly `{"gone":true}`, 404 and no-cache;
+    /// with no bundle, the bare placeholder (no script, no style).
+    #[tokio::test]
+    async fn a_gone_code_gets_the_page_with_only_the_gone_boot() {
+        let page: &'static [u8] = br#"<html><body><div id="app"></div><script type="application/json" id="pocket-boot">null</script><script src="/p/_a/g-1.js"></script></body></html>"#;
+        let res = gone_response(Some(Cow::Borrowed(page)));
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
+        let html = String::from_utf8(to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        assert!(html.contains(r#"id="pocket-boot">{"gone":true}</script>"#), "{html}");
+        assert!(html.ends_with(r#"<script src="/p/_a/g-1.js"></script></body></html>"#));
+        let res = gone_response(None);
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let html = String::from_utf8(to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        assert!(html.contains("Not found") && !html.contains("<script") && !html.contains("style="), "{html}");
+    }
+
     #[test]
     fn the_boot_json_cannot_close_its_script() {
         let page = r#"<html><body><div id="app"></div><script type="application/json" id="pocket-boot">null</script><script src="/p/_a/g-1.js"></script></body></html>"#;
@@ -827,5 +1109,129 @@ mod tests {
         assert_eq!(out.matches("</script>").count(), 2);
         // No slot: the page goes out as built
         assert_eq!(fill_boot("<html></html>", &evil), "<html></html>");
+    }
+
+    // santa-first-screen-preload: the shape of the guest build's page and manifest (vite 6, from a real build).
+    const INDEX: &str = r#"<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Join the quiz</title>
+    <script type="module" crossorigin src="/p/_a/g-CLOlplx-.js"></script>
+    <link rel="stylesheet" crossorigin href="/p/_a/g-C217eN2_.css">
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="application/json" id="pocket-boot">null</script>
+  </body>
+</html>
+"#;
+    const MANIFEST: &str = r#"{
+      "_g-BelQZJRj.js": { "file": "g-BelQZJRj.js", "name": "view", "imports": ["index.html"] },
+      "_g-Bsx4iv6B.js": { "file": "g-Bsx4iv6B.js", "name": "pin", "imports": ["index.html"] },
+      "_g-screen-CiV1uodV.js": { "file": "g-screen-CiV1uodV.js", "name": "screen-kit", "css": ["g-screen-DDnNgybH.css"] },
+      "index.html": { "file": "g-CLOlplx-.js", "name": "index", "src": "index.html", "isEntry": true,
+        "dynamicImports": ["src/wall/screen-wall.ts", "src/screen/screen.ts", "src/remote/remote.ts", "src/santa/app.ts", "src/wall/wall.ts"],
+        "css": ["g-C217eN2_.css"], "assets": ["inter-guest-7Mrhzw1r.woff2"] },
+      "src/santa/app.ts": { "file": "g-BaJmXTTC.js", "name": "app", "src": "src/santa/app.ts", "isDynamicEntry": true,
+        "imports": ["index.html", "_g-Bsx4iv6B.js"] },
+      "src/wall/wall.ts": { "file": "g-DlP3H-VQ.js", "name": "wall", "src": "src/wall/wall.ts", "isDynamicEntry": true,
+        "imports": ["index.html", "_g-Bsx4iv6B.js", "_g-BelQZJRj.js"], "css": ["g-CPZ3uKF4.css"], "dynamicImports": ["src/wall/screen-wall.ts"] },
+      "src/wall/screen-wall.ts": { "file": "g-screen-ClYKpdd6.js", "isDynamicEntry": true, "imports": ["_g-screen-CiV1uodV.js", "index.html"] },
+      "src/remote/remote.ts": { "file": "g-remote-alofVdEF.js", "isDynamicEntry": true, "imports": ["index.html"], "css": ["g-remote-CWpfJJ_H.css"] }
+    }"#;
+    const SANTA_LINKS: &str = r#"<link rel="modulepreload" crossorigin href="/p/_a/g-BaJmXTTC.js"><link rel="modulepreload" crossorigin href="/p/_a/g-Bsx4iv6B.js">"#;
+
+    fn santa_boot(title: &str) -> Value {
+        json!({ "api": 1, "pocket": { "code": "k7m2q9", "kit": "santa", "title": title }, "view": null })
+    }
+
+    #[test]
+    fn a_santa_page_names_its_chunks_before_the_entry_asks() {
+        let links = kit_preloads_from(Some(MANIFEST.as_bytes()), INDEX);
+        // The Santa chunk and the chunk it imports; not the entry (already in the page) or anything lazy
+        assert_eq!(links["santa"], SANTA_LINKS);
+        let page = live_page(INDEX, &links["santa"], &santa_boot("Office Santa"));
+        let head = &page[..page.find("</head>").unwrap()];
+        assert!(head.ends_with(&format!("<link rel=\"stylesheet\" crossorigin href=\"/p/_a/g-C217eN2_.css\">\n  {SANTA_LINKS}")), "{page}");
+        // Otherwise today's page, byte for byte
+        assert_eq!(page.replacen(SANTA_LINKS, "", 1), fill_boot(INDEX, &santa_boot("Office Santa")));
+    }
+
+    #[test]
+    fn a_kit_chunk_brings_its_imports_and_css_but_not_its_lazy_imports() {
+        let links = kit_preloads_from(Some(MANIFEST.as_bytes()), INDEX);
+        assert_eq!(
+            links["wall"],
+            concat!(
+                r#"<link rel="modulepreload" crossorigin href="/p/_a/g-DlP3H-VQ.js">"#,
+                r#"<link rel="modulepreload" crossorigin href="/p/_a/g-Bsx4iv6B.js">"#,
+                r#"<link rel="modulepreload" crossorigin href="/p/_a/g-BelQZJRj.js">"#,
+                r#"<link rel="preload" as="style" crossorigin href="/p/_a/g-CPZ3uKF4.css">"#,
+            )
+        );
+        // The manifest has no gather, desk or queue chunk here: no links for them, and none for the quiz
+        assert_eq!(links.len(), 2, "{links:?}");
+        assert!(!links.values().any(|l| l.contains("g-screen-") || l.contains("g-remote-") || l.contains("g-CLOlplx-")));
+    }
+
+    #[tokio::test]
+    async fn a_quiz_a_gone_page_and_a_build_without_the_manifest_are_unchanged() {
+        let links = kit_preloads_from(Some(MANIFEST.as_bytes()), INDEX);
+        let quiz = json!({ "api": 1, "pocket": { "code": "k7m2q9", "kit": "quiz", "title": "Pub quiz" }, "view": null });
+        let quiz_links = links.get("quiz").map_or("", String::as_str);
+        assert_eq!(live_page(INDEX, quiz_links, &quiz), fill_boot(INDEX, &quiz));
+        // No manifest, or one that isn't JSON: no links for any kit, the page as today
+        for manifest in [None, Some(&b"not json"[..]), Some(&b"{}"[..]), Some(&b"[]"[..])] {
+            assert!(kit_preloads_from(manifest, INDEX).is_empty(), "{manifest:?}");
+        }
+        assert_eq!(live_page(INDEX, "", &santa_boot("Office Santa")), fill_boot(INDEX, &santa_boot("Office Santa")));
+        // A page without a </head> goes out as fill_boot makes it
+        assert_eq!(live_page("<body></body>", SANTA_LINKS, &santa_boot("x")), fill_boot("<body></body>", &santa_boot("x")));
+        // The gone page is the bundle with the gone boot and nothing else
+        let gone = gone_response(Some(Cow::Borrowed(INDEX.as_bytes())));
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+        let body = to_bytes(gone.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(String::from_utf8(body.to_vec()).unwrap(), fill_boot(INDEX, &gone_boot()));
+    }
+
+    #[test]
+    fn a_hostile_title_or_manifest_name_cannot_add_a_link() {
+        let links = kit_preloads_from(Some(MANIFEST.as_bytes()), INDEX);
+        let evil = r#"</head><link rel="modulepreload" href="//evil.example/x.js"></script><script>alert(1)</script>"#;
+        let page = live_page(INDEX, &links["santa"], &santa_boot(evil));
+        assert_eq!(page.matches("<link").count(), 3, "the entry's CSS and the two Santa links: {page}");
+        assert_eq!(page.matches("</head>").count(), 1);
+        assert!(!page.contains("evil.example/x.js\""), "{page}");
+        // Only plain file names from the manifest become links
+        let bad = json!({
+            "src/santa/app.ts": { "file": "g-ok1.js", "imports": ["a", "b", "c", "d", "e", "f"], "css": ["x\" onload=\"alert(1).css", "g-ok2.css"] },
+            "a": { "file": "//evil.example/x.js" }, "b": { "file": "../x.js" }, "c": { "file": "x y.js" },
+            "d": { "file": "index.html" }, "e": { "file": "javascript:alert(1)" }, "f": { "file": 7 }
+        });
+        assert_eq!(
+            kit_preload_links(&bad, INDEX, "src/santa/app.ts"),
+            r#"<link rel="modulepreload" crossorigin href="/p/_a/g-ok1.js"><link rel="preload" as="style" crossorigin href="/p/_a/g-ok2.css">"#
+        );
+        // An import loop ends
+        let looped = json!({ "src/santa/app.ts": { "file": "g-a.js", "imports": ["_b"] }, "_b": { "file": "g-b.js", "imports": ["src/santa/app.ts", "_b"] } });
+        assert_eq!(kit_preload_links(&looped, INDEX, "src/santa/app.ts").matches("<link").count(), 2);
+    }
+
+    #[test]
+    fn this_build_names_a_chunk_for_every_kit_or_none_without_a_page() {
+        // CI embeds the real guest build: a renamed kit file, or a build without its manifest, fails here instead of
+        // quietly dropping the preload. A build with no guest page has nothing to preload.
+        let links = kit_preloads();
+        if has_page() {
+            assert!(page_asset(PAGE_MANIFEST).is_some(), "the guest build writes manifest.json");
+            for (kit, _) in KIT_CHUNKS {
+                assert!(links.get(kit).is_some_and(|l| l.starts_with(r#"<link rel="modulepreload" crossorigin href="/p/_a/g-"#)), "{kit}: {links:?}");
+            }
+            // The manifest itself is never a page file
+            assert_eq!(page_file_response(PAGE_MANIFEST, page_asset).status(), StatusCode::NOT_FOUND);
+        } else {
+            assert!(links.is_empty());
+        }
     }
 }

@@ -241,7 +241,8 @@ test('ChatView puts the strip inside the composer section, right above the box, 
   // 22i (design.md §2): the Needs-you strip sits between the working line and the box, nothing else
   const between = src.slice(at + '{workingStrip}'.length, formAt).replace(/\{\/\*[\s\S]*?\*\/\}/g, '').trim();
   // 29w: inside its slot, which only hides it while it repeats the approval card on screen.
-  assert.match(between, /^<div ref=\{stripSlotRef\}[^\n]*data-needs-you-slot[^\n]*>\s*\{needsYouStrip\}\s*<\/div>$/, 'directly above the box, under the Needs-you strip');
+  // desk-host-reply-composer: in a front desk guest's thread "Reply to Tom" takes the box's place, so the swap opens here.
+  assert.match(between, /^<div ref=\{stripSlotRef\}[^\n]*data-needs-you-slot[^\n]*>\s*\{stripNode\}\s*<\/div>\s*(\{deskGuest \? \(\s*<DeskReplyComposer\b[^<]*?\/>\s*\) : \(\s*<>)?$/, 'directly above the box, under the Needs-you strip');
   assert.doesNotMatch(src, /\{!?phone && workingStrip\}/, 'no layout-specific place (Rigel: 390 sat outside the section)');
   assert.equal(src.split('{workingStrip}').length - 1, 1, 'rendered once');
   assert.equal(src.match(/<WorkingStrip\b/g).length, 1, 'one element');
@@ -296,7 +297,7 @@ test('engine chip: the model alone on a phone, the full label from sm up and on 
 test('reply header on a phone: one row, the time never shrinks, no engine chip (reply-chrome part 4)', () => {
   const html = m.meta({ name: 'Architect', at: '2026-11-02T11:42:00Z', now: Date.parse('2026-11-02T12:00:00Z'), ranOn: 'Custom API · claude-opus-5-5', account: 'Anthropic API' });
   assert.match(html, /<div class="[^"]*flex-nowrap sm:flex-wrap[^"]*">/);
-  assert.match(html, /<span class="[^"]*shrink-0 whitespace-nowrap[^"]*" data-reply-time="">/);
+  assert.match(html, /<time class="[^"]*shrink-0 whitespace-nowrap[^"]*" data-reply-time="" dateTime="2026-11-02T11:42:00.000Z">/);
   assert.doesNotMatch(html, /data-engine-chip/);
   assert.doesNotMatch(html, /claude-opus-5-5/);
 });

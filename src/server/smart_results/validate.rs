@@ -519,8 +519,21 @@ fn check_pocket(p: &super::Pocket) -> Result<(), String> {
             check_text(t, max, what)?;
         }
     }
-    if !p.rounds.is_empty() || p.live.is_some() || p.ended.is_some() || p.budget.is_some() || p.results.is_some() {
+    if !p.rounds.is_empty() || p.live.is_some() || p.budget.is_some() {
         return Err("a pocket part kwant doesn't fill".into());
+    }
+    // quiz-card-and-results: an ended pocket's results message carries how it ended and the
+    // scores, in the shape the chat's results card takes (`validEnded`, `validResults`)
+    if p.ended.is_some() || p.results.is_some() {
+        if p.state != "ended" {
+            return Err("pocket results before the end".into());
+        }
+        if let Some(e) = &p.ended {
+            check_pocket_ended(e)?;
+        }
+        if let Some(r) = &p.results {
+            check_pocket_results(r)?;
+        }
     }
     // pa11: the only join kwant fills says "no quick link" on a ready or live card
     if let Some(j) = &p.join {
@@ -537,6 +550,497 @@ fn check_pocket(p: &super::Pocket) -> Result<(), String> {
     }
     if p.yours.is_some_and(|n| n > 10_000) {
         return Err("pocket yours".into());
+    }
+    // santa-create-from-chat: kit `santa` carries `santa` and nothing else does
+    if (p.kit == crate::pocket::santa::ID) != p.santa.is_some() {
+        return Err("a pocket's santa part".into());
+    }
+    if let Some(s) = &p.santa {
+        check_santa(p, s)?;
+    }
+    // desk-create-from-chat: kit `desk` carries `desk` and nothing else does
+    if (p.kit == crate::pocket::desk::ID) != p.desk.is_some() {
+        return Err("a pocket's desk part".into());
+    }
+    if let Some(d) = &p.desk {
+        check_desk(p, d)?;
+    }
+    // party-card-and-results: kit `gather` carries `gather`, kit `wall` carries `wall`, and
+    // nothing else does
+    if (p.kit == crate::pocket::gather::ID) != p.gather.is_some() {
+        return Err("a pocket's gather part".into());
+    }
+    if let Some(g) = &p.gather {
+        check_gather(p, g)?;
+    }
+    if (p.kit == crate::pocket::wall::ID) != p.wall.is_some() {
+        return Err("a pocket's wall part".into());
+    }
+    if let Some(w) = &p.wall {
+        check_wall(p, w)?;
+    }
+    Ok(())
+}
+
+/// Keys a wall card never has, at any depth (frontend `WALL_FORBIDDEN`): a guest id, a file
+/// size or a photo list.
+const WALL_FORBIDDEN: [&str; 10] = ["by", "bytes", "guest", "guest_id", "player_id", "players", "queue", "wall", "photos", "pin"];
+
+/// A photo wall's card (frontend `validWall` and `validPocket`'s wall rules): live while open,
+/// ended once closed; counts that add up; space in MB with a cap; no quiz or other kit's part,
+/// and no photo list, guest id or file size anywhere.
+fn check_wall(p: &super::Pocket, w: &serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+    let Some(o) = w.as_object() else { return Err("a wall part that isn't an object".into()) };
+    if let Some(k) = find_key(w, &WALL_FORBIDDEN, 0) {
+        return Err(format!("a wall part carrying {k}"));
+    }
+    let live = match o.get("state").and_then(Value::as_str) {
+        Some("open") => true,
+        Some("closed") => false,
+        _ => return Err("wall state".into()),
+    };
+    if p.state != if live { "live" } else { "ended" } {
+        return Err(format!("a {} pocket's wall", p.state));
+    }
+    if p.join.is_some() || p.santa.is_some() || p.desk.is_some() || p.gather.is_some() || p.results.is_some() {
+        return Err("a wall pocket with another kit's part".into());
+    }
+    let c = o.get("counts").and_then(Value::as_object).ok_or("wall counts")?;
+    let n = |k: &str| c.get(k).and_then(Value::as_u64).filter(|n| *n <= 1_000_000);
+    let [Some(total), Some(waiting), Some(approved), Some(hidden), Some(_), Some(_)] = ["total", "waiting", "approved", "hidden", "guests", "senders"].map(n) else {
+        return Err("wall counts".into());
+    };
+    if waiting + approved + hidden != total {
+        return Err("wall counts that don't add up".into());
+    }
+    let mb = |k: &str| o.get(k).and_then(Value::as_f64).filter(|m| (0.0..=10_000_000.0).contains(m));
+    if mb("used_mb").is_none() || mb("pocket_cap_mb").is_none_or(|m| m <= 0.0) {
+        return Err("wall space".into());
+    }
+    let best = o.get("best").filter(|b| !b.is_null()).map(|b| b.as_array().ok_or("wall best")).transpose()?.map(Vec::as_slice).unwrap_or(&[]);
+    if best.iter().any(|id| !id.as_str().is_some_and(|id| id_like(id, 64))) {
+        return Err("wall best".into());
+    }
+    let best_max = o.get("best_max").filter(|b| !b.is_null()).map_or(Some(30), Value::as_u64).filter(|m| (1..=1_000_000).contains(m)).ok_or("wall best max")?;
+    if best.len() as u64 > best_max {
+        return Err("wall best".into());
+    }
+    opt_pocket_text(o.get("host_name"), 40, "wall host")?;
+    Ok(())
+}
+
+/// Keys that would put a ballot on a gather card (frontend `BALLOT_KEYS`): anywhere for
+/// `ballots`/`rankings`, on a person-shaped object (or under a list of people) for the rest.
+const BALLOT_KEYS: [&str; 14] = ["ballot", "ballots", "ranking", "rankings", "ranked", "picks", "pick", "picked", "choice", "choices", "my_vote", "voted_for", "preference", "preferences"];
+const PERSON_LISTS: [&str; 15] = ["people", "person", "voters", "voter", "members", "member", "nudges", "drafts", "who", "waiting_people", "guests", "guest", "not_answered", "moved_up", "me"];
+
+/// The first path where a person and a ballot meet (frontend `findBallotPair`).
+fn ballot_pair(v: &serde_json::Value, depth: usize, person: bool) -> Option<String> {
+    use serde_json::Value;
+    if depth > 10 {
+        return None;
+    }
+    match v {
+        Value::Array(a) => a.iter().find_map(|x| ballot_pair(x, depth + 1, person)),
+        Value::Object(o) => {
+            let shaped = person || o.keys().any(|k| matches!(k.to_lowercase().as_str(), "name" | "to" | "person_id" | "player_id"));
+            o.iter().find_map(|(k, x)| {
+                let lk = k.to_lowercase();
+                if matches!(lk.as_str(), "ballots" | "rankings") || (shaped && BALLOT_KEYS.contains(&lk.as_str())) {
+                    return Some(k.clone());
+                }
+                ballot_pair(x, depth + 1, shaped || PERSON_LISTS.contains(&lk.as_str()))
+            })
+        }
+        _ => None,
+    }
+}
+
+/// An RSVP, sign-up or vote's card (frontend `validGather` and `validPocket`'s gather rules):
+/// face and phase, live until closed and ended once it is, the pocket's title and deletion date,
+/// each face's own part, its join only inside it, and no person ever carrying a ballot.
+fn check_gather(p: &super::Pocket, g: &serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+    let Some(o) = g.as_object() else { return Err("a gather part that isn't an object".into()) };
+    if let Some(k) = ballot_pair(g, 0, false) {
+        return Err(format!("a gather part carrying {k}"));
+    }
+    let face = o.get("face").and_then(Value::as_str).filter(|f| matches!(*f, "rsvp" | "signup" | "vote")).ok_or("gather face")?;
+    let phase = o.get("phase").and_then(Value::as_str).filter(|f| matches!(*f, "open" | "tie" | "closed")).ok_or("gather phase")?;
+    if phase == "tie" && face != "vote" {
+        return Err("a tie that isn't a vote".into());
+    }
+    if p.state != if phase == "closed" { "ended" } else { "live" } {
+        return Err(format!("a {} pocket's gather", p.state));
+    }
+    if p.join.is_some() || p.santa.is_some() || p.desk.is_some() || p.wall.is_some() || p.results.is_some() {
+        return Err("a gather pocket with another kit's part".into());
+    }
+    match o.get("title") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(t)) => check_text(t, 80, "gather title")?,
+        Some(_) => return Err("gather title".into()),
+    }
+    if !o.get("expires_at").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty() && utf16_len(t) <= 60) {
+        return Err("gather deletion date".into());
+    }
+    let list = |k: &str| o.get(k).filter(|v| !v.is_null()).map(|v| v.as_array().map(Vec::len).ok_or(format!("gather {k}"))).transpose();
+    list("people")?;
+    list("not_answered")?;
+    list("drafts")?;
+    match face {
+        "rsvp" => {
+            let c = o.get("counts").and_then(Value::as_object).ok_or("gather counts")?;
+            if !["yes", "maybe", "no"].iter().all(|k| c.get(*k).and_then(Value::as_u64).is_some()) {
+                return Err("gather counts".into());
+            }
+        }
+        "signup" => {
+            let slots = o.get("slots").and_then(Value::as_array).filter(|s| !s.is_empty()).ok_or("gather slots")?;
+            for (i, x) in slots.iter().enumerate() {
+                let cap = x["cap"].as_u64().unwrap_or(0);
+                if x["slot"].as_u64() != Some(i as u64) || !x["name"].is_string() || !(1..=99).contains(&cap) || !x["people"].is_array() || !x["waiting_people"].is_array() {
+                    return Err("gather slot".into());
+                }
+            }
+        }
+        _ => {
+            let b = o.get("ballot").and_then(Value::as_object).ok_or("gather ballot")?;
+            let options = b.get("options").and_then(Value::as_array).filter(|a| a.len() >= 2).ok_or("gather options")?;
+            if options.iter().enumerate().any(|(i, x)| x["option"].as_u64() != Some(i as u64) || !x["name"].is_string()) || !b.get("in_play").is_some_and(Value::is_array) {
+                return Err("gather options".into());
+            }
+            if o.get("voted").and_then(Value::as_u64).is_none() || !o.get("voters").is_some_and(Value::is_array) {
+                return Err("gather voters".into());
+            }
+            if phase != "open" && !o.get("result").is_some_and(Value::is_object) {
+                return Err("gather result".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Keys that would put a secret on a front desk's card: a guest's PIN or a key, at any depth.
+const DESK_SECRET_KEYS: [&str; 7] = ["pin", "pin_hash", "key", "host_key", "name_key", "guest_key", "reset_code"];
+
+fn find_key(v: &serde_json::Value, keys: &[&str], depth: usize) -> Option<String> {
+    use serde_json::Value;
+    if depth > 8 {
+        return None;
+    }
+    match v {
+        Value::Array(a) => a.iter().find_map(|x| find_key(x, keys, depth + 1)),
+        Value::Object(o) => o.iter().find_map(|(k, x)| if keys.contains(&k.to_lowercase().as_str()) { Some(k.clone()) } else { find_key(x, keys, depth + 1) }),
+        _ => None,
+    }
+}
+
+/// A front desk's card (frontend `validDesk` and `validPocket`'s desk rules): writing, live or
+/// ended; its join rides inside it (never at the top, never a quick tunnel); counts are counts
+/// and the cap is 10 to 200; guests and slots are within the client's limits; no PIN or key.
+fn check_desk(p: &super::Pocket, d: &serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+    if !matches!(p.state.as_str(), "writing" | "live" | "ended") {
+        return Err(format!("a desk pocket {:?}", p.state));
+    }
+    if p.join.is_some() || p.santa.is_some() || p.results.is_some() {
+        return Err("a desk pocket with another kit's part".into());
+    }
+    let Some(o) = d.as_object() else { return Err("a desk part that isn't an object".into()) };
+    if let Some(k) = find_key(d, &DESK_SECRET_KEYS, 0) {
+        return Err(format!("a desk part carrying {k}"));
+    }
+    match o.get("title") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(t)) => check_text(t, 80, "desk title")?,
+        Some(_) => return Err("desk title".into()),
+    }
+    opt_pocket_text(o.get("place"), 80, "desk place")?;
+    opt_pocket_text(o.get("host_name"), 40, "desk host")?;
+    let counts = o.get("counts").filter(|c| !c.is_null());
+    if let Some(c) = counts {
+        let Some(c) = c.as_object() else { return Err("desk counts".into()) };
+        for (k, v) in c {
+            if !v.is_null() && v.as_u64().is_none_or(|n| n > 1_000_000) {
+                return Err(format!("desk count {k}"));
+            }
+        }
+        if c.get("daily_cap").and_then(Value::as_u64).is_some_and(|n| !(crate::pocket::desk::DAILY_CAP_MIN..=crate::pocket::desk::DAILY_CAP_MAX).contains(&n)) {
+            return Err("desk daily cap".into());
+        }
+    }
+    let bot = o.get("answer_bot").ok_or("desk bot")?;
+    check_text(bot["name"].as_str().ok_or("desk bot name")?, 40, "desk bot name")?;
+    let guests = o.get("guests").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    if guests.len() > 60 {
+        return Err("desk guests".into());
+    }
+    for g in guests {
+        if !g["id"].as_str().is_some_and(|id| id_like(id, 64)) || !g["waiting"].is_boolean() {
+            return Err("desk guest".into());
+        }
+        check_text(g["name"].as_str().ok_or("desk guest name")?, 40, "desk guest name")?;
+    }
+    let slots = o.get("slots").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    if slots.len() > crate::pocket::desk::MAX_SLOTS {
+        return Err("desk slots".into());
+    }
+    for x in slots {
+        let start = x["start"].as_str().unwrap_or("");
+        if chrono::NaiveDateTime::parse_from_str(start, crate::pocket::desk::SLOT_START_FORMAT).is_err() || start.len() != 16 {
+            return Err("desk slot start".into());
+        }
+    }
+    if let Some(j) = o.get("join").filter(|j| !j.is_null()) {
+        check_stable_join(j, "desk")?;
+    }
+    Ok(())
+}
+
+/// Keys that would put a match, the loop, a wish or a question's words on a Secret Santa's card
+/// (frontend `MATCH_KEYS`): any of them, at any depth of the block, refuses it.
+pub(super) const SANTA_MATCH_KEYS: [&str; 41] = [
+    "match", "matches", "my_match", "pair", "pairs", "pairing", "pairings", "gives_to", "giving_to", "buys_for", "buying_for",
+    "receives_from", "giver", "givers", "receiver", "receivers", "recipient", "recipients", "assigned", "assignment", "assignments",
+    "santa_of", "my_santa", "loop", "ring", "reveal_loop", "derangement", "draw_result",
+    "questions", "question", "asks", "ask", "answers", "answer", "q", "a", "text", "body", "wish", "wishes", "wish_list",
+];
+
+/// The first key of [`SANTA_MATCH_KEYS`] (or `my_wish`) anywhere in `v`, as a path.
+pub(super) fn find_match_like(v: &serde_json::Value, path: &str, depth: usize) -> Option<String> {
+    use serde_json::Value;
+    if depth > 8 {
+        return None;
+    }
+    match v {
+        Value::Array(a) => a.iter().enumerate().find_map(|(i, x)| find_match_like(x, &format!("{path}[{i}]"), depth + 1)),
+        Value::Object(o) => o.iter().find_map(|(k, x)| {
+            let low = k.to_lowercase();
+            if SANTA_MATCH_KEYS.contains(&low.as_str()) || low == "my_wish" {
+                Some(format!("{path}.{k}"))
+            } else {
+                find_match_like(x, &format!("{path}.{k}"), depth + 1)
+            }
+        }),
+        _ => None,
+    }
+}
+
+/// A Secret Santa's card (frontend `validSanta` and `validPocket`'s Santa rules): its phase and
+/// the block's state agree, counts stay within who joined, joins never offer a quick tunnel, and
+/// nothing anywhere in the block names a match or carries a question's words.
+fn check_santa(p: &super::Pocket, s: &serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+    const PHASES: [&str; 4] = ["collecting", "drawn", "reveal_day", "ended"];
+    const MAX_PEOPLE: usize = 60;
+    let whole = serde_json::to_value(p).map_err(|e| e.to_string())?;
+    if let Some(at) = find_match_like(&whole, "", 0) {
+        return Err(format!("a match-like key on a Secret Santa card ({at})"));
+    }
+    let Some(o) = s.as_object() else { return Err("a santa part that isn't an object".into()) };
+    let phase = o.get("phase").and_then(Value::as_str).filter(|ph| PHASES.contains(ph)).ok_or("a santa phase")?;
+    if p.state != if phase == "ended" { "ended" } else { "live" } {
+        return Err(format!("a {} Secret Santa in phase {phase}", p.state));
+    }
+    if p.join.is_some() || p.results.is_some() || p.checks.is_some() || p.dry_run.is_some() || p.progress.is_some() || p.draft.is_some() || p.yours.is_some() {
+        return Err("a quiz part on a Secret Santa card".into());
+    }
+    let count = |k: &str| -> Result<Option<u64>, String> {
+        match o.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v.as_u64().filter(|n| *n <= 100_000).map(Some).ok_or_else(|| format!("santa {k}")),
+        }
+    };
+    let joined = count("joined")?.ok_or("santa joined")?;
+    count("expected")?;
+    for k in ["looked", "gifts_ready"] {
+        if count(k)?.is_some_and(|n| n > joined) {
+            return Err(format!("santa {k} over joined"));
+        }
+    }
+    let (asked, answered) = (count("asks_asked")?, count("asks_answered")?);
+    if answered.is_some_and(|a| asked.is_none_or(|q| a > q)) {
+        return Err("santa answers over questions".into());
+    }
+    let list = |k: &str| -> Result<Vec<Value>, String> {
+        match o.get(k) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(a)) if a.len() <= MAX_PEOPLE => Ok(a.clone()),
+            Some(_) => Err(format!("santa {k}")),
+        }
+    };
+    let first_name = |v: &Value| v.as_str().map(|n| check_text(n, 40, "santa name")).unwrap_or_else(|| Err("santa name".into()));
+    for n in list("waiting_for")? {
+        first_name(&n)?;
+    }
+    for pair in list("keep_apart")? {
+        match pair.as_array().map(Vec::as_slice) {
+            Some([a, b]) => {
+                first_name(a)?;
+                first_name(b)?;
+            }
+            _ => return Err("santa keep_apart".into()),
+        }
+    }
+    for person in list("people")? {
+        let id = person.get("id").and_then(Value::as_str).ok_or("santa person id")?;
+        check_text(id, 64, "santa person id")?;
+        first_name(&person["name"])?;
+        if let Some(a) = person.get("avatar").filter(|a| !a.is_null()) {
+            let ok = a.as_str().is_some_and(|a| (1..=32).contains(&a.len()) && a.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'));
+            if !ok {
+                return Err("santa person avatar".into());
+            }
+        }
+        for f in ["looked", "gift_ready", "you", "locked"] {
+            if person.get(f).is_some_and(|v| !v.is_null() && !v.is_boolean()) {
+                return Err(format!("santa person {f}"));
+            }
+        }
+    }
+    for (k, max) in [("draw_rule", 200), ("drawn_at", 60), ("reveal_at", 40), ("revealed_at", 60), ("deletes_on", 40), ("ended_on", 40), ("blocked", 300)] {
+        match o.get(k) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(t)) => check_text(t, max, &format!("santa {k}"))?,
+            Some(_) => return Err(format!("santa {k}")),
+        }
+    }
+    if o.get("reveal").is_some_and(|r| !r.is_null() && !matches!(r.as_str(), Some("scheduled" | "shown" | "skipped" | "never"))) {
+        return Err("santa reveal".into());
+    }
+    if o.get("can_draw").is_some_and(|v| !v.is_null() && !v.is_boolean()) {
+        return Err("santa can_draw".into());
+    }
+    if let Some(j) = o.get("join").filter(|j| !j.is_null()) {
+        check_stable_join(j, "santa")?;
+    }
+    Ok(())
+}
+
+/// A join a long-lived pocket's card carries (Santa, front desk): never a quick tunnel, and
+/// "anywhere" only with its address and kind. `what` names the kit in the refusal.
+fn check_stable_join(j: &serde_json::Value, what: &str) -> Result<(), String> {
+    use serde_json::Value;
+    let mode = j["mode"].as_str().filter(|m| matches!(*m, "anywhere" | "wifi" | "none")).ok_or_else(|| format!("{what} join mode"))?;
+    let url = |k: &str| -> Result<Option<&str>, String> {
+        match &j[k] {
+            Value::Null => Ok(None),
+            Value::String(u) if u.len() <= 2048 && (u.starts_with("https://") || u.starts_with("http://")) => {
+                let host = u.split('/').nth(2).unwrap_or("");
+                if host.contains('@') || host.split(':').next().unwrap_or("").to_ascii_lowercase().ends_with(".trycloudflare.com") {
+                    return Err(format!("a {what} join that offers a quick tunnel"));
+                }
+                Ok(Some(u))
+            }
+            _ => Err(format!("{what} join {k}")),
+        }
+    };
+    let anywhere = url("anywhere_url")?;
+    url("wifi_url")?;
+    let kind = match &j["anywhere_kind"] {
+        Value::Null => None,
+        Value::String(k) if k == "https" || k == "funnel" => Some(k),
+        _ => return Err(format!("{what} join kind")),
+    };
+    if j["quick_tunnel"] == Value::Bool(true) {
+        return Err(format!("a {what} join that offers a quick tunnel"));
+    }
+    if mode == "anywhere" && (anywhere.is_none() || kind.is_none()) {
+        return Err(format!("a {what} join from anywhere without its address"));
+    }
+    Ok(())
+}
+
+/// The palettes a team's colour may name (the client's `PALETTES` in `ModernAvatar.tsx`).
+const POCKET_PALETTES: [&str; 23] = [
+    "yellow", "green", "pink", "cyan", "violet", "orange", "blue", "coral", "teal", "red", "gold", "lilac", "mint", "sky", "magenta", "slate", "amber",
+    "ocean", "berry", "lime", "peach", "steel", "blossom",
+];
+
+/// `null` or absent, else a text within `max` (the client's `optText`).
+fn opt_pocket_text(v: Option<&serde_json::Value>, max: usize, what: &str) -> Result<(), String> {
+    match v {
+        None | Some(serde_json::Value::Null) => Ok(()),
+        Some(serde_json::Value::String(t)) => check_text(t, max, what),
+        Some(_) => Err(format!("a {what} that isn't text")),
+    }
+}
+
+/// A whole number from 0 to 100,000 (the client's `isCount` in `Pocket.tsx`).
+fn pocket_count(v: &serde_json::Value) -> Option<u64> {
+    v.as_u64().filter(|n| *n <= 100_000)
+}
+
+/// Points: a finite number within ten million either way.
+fn pocket_points(v: &serde_json::Value) -> bool {
+    v.as_f64().is_some_and(|n| n.is_finite() && n.abs() <= 10_000_000.0)
+}
+
+/// `{name, points}` (the client's `validScore`).
+fn check_pocket_score(v: &serde_json::Value) -> Result<(), String> {
+    check_text(v.get("name").and_then(|n| n.as_str()).ok_or("a pocket score without a name")?, 40, "pocket team name")?;
+    if !v.get("points").is_some_and(pocket_points) {
+        return Err("pocket points".into());
+    }
+    Ok(())
+}
+
+/// How a pocket ended (the client's `validEnded`).
+fn check_pocket_ended(e: &serde_json::Value) -> Result<(), String> {
+    check_text(e.get("at").and_then(|a| a.as_str()).ok_or("a pocket end without a time")?, 40, "pocket end time")?;
+    match e.get("winner") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(w) => check_pocket_score(w)?,
+    }
+    opt_pocket_text(e.get("stats"), 200, "pocket stats")?;
+    opt_pocket_text(e.get("deletes_on"), 40, "pocket deletion date")
+}
+
+/// The scores (the client's `validResults`, `validTeam`, `validMiss`): 1 to 12 teams, up to 3
+/// missed questions, and counts that agree.
+fn check_pocket_results(r: &serde_json::Value) -> Result<(), String> {
+    let teams = r.get("teams").and_then(|t| t.as_array()).filter(|t| (1..=12).contains(&t.len())).ok_or("pocket results teams")?;
+    for t in teams {
+        check_text(t.get("name").and_then(|n| n.as_str()).ok_or("a pocket team without a name")?, 40, "pocket team name")?;
+        if t.get("players").and_then(pocket_count).is_none() || !t.get("points").is_some_and(pocket_points) {
+            return Err("a pocket team's counts".into());
+        }
+        match t.get("palette") {
+            None | Some(serde_json::Value::Null) => {}
+            Some(c) if c.as_str().is_some_and(|c| POCKET_PALETTES.contains(&c)) => {}
+            Some(_) => return Err("a pocket team colour".into()),
+        }
+        let members = match t.get("members") {
+            None | Some(serde_json::Value::Null) => &[][..],
+            Some(m) => m.as_array().filter(|m| m.len() <= 12).ok_or("a pocket team's members")?.as_slice(),
+        };
+        for m in members {
+            check_text(m.as_str().ok_or("a pocket player name that isn't text")?, 24, "pocket player name")?;
+        }
+    }
+    let missed = match r.get("missed") {
+        None | Some(serde_json::Value::Null) => &[][..],
+        Some(m) => m.as_array().filter(|m| m.len() <= 3).ok_or("pocket missed questions")?.as_slice(),
+    };
+    for m in missed {
+        check_text(m.get("label").and_then(|l| l.as_str()).ok_or("a missed question without a label")?, 12, "missed question label")?;
+        check_text(m.get("question").and_then(|q| q.as_str()).ok_or("a missed question without its words")?, 200, "missed question")?;
+        opt_pocket_text(m.get("answer"), 80, "missed answer")?;
+        if !m.get("pct_right").and_then(|p| p.as_f64()).is_some_and(|p| (0.0..=100.0).contains(&p)) {
+            return Err("a missed question's share".into());
+        }
+    }
+    let count = |k: &str| match r.get(k) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(v) => pocket_count(v).map(Some).ok_or(format!("pocket {k}")),
+    };
+    let (_, near, accepted) = (count("margin")?, count("near_misses")?, count("near_misses_accepted")?);
+    if let (Some(n), Some(a)) = (near, accepted) {
+        if a > n {
+            return Err("more near misses accepted than there were".into());
+        }
     }
     Ok(())
 }

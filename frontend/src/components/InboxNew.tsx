@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   CircleDashed,
   Eye,
+  EyeOff,
   Hand,
   Info,
   Layers,
@@ -33,8 +34,10 @@ import { knownChecked, listsCriteria } from '../doneCheck';
 import { CheckMarker, DoneCheck } from './DoneCheck';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { approvalFromAway, awayTitle, lateAnswerText } from '../approvals';
-import { ApprovalDecision, AwayItem, awayApi, failureNotice, resolveFromList, awaySummary, itemLabel, stoppedAction, windowLabel } from '../away';
-import { InboxGroup, InboxItem, ReviewItem, isBeingChecked, isReview, pendingHeld, reviewWord } from '../api/inbox';
+import { type HumanStep, toolsFixOf } from '../humanSteps';
+import { ApprovalDecision, AwayItem, awayApi, failureNotice, resolveFromList, awaySummary, itemLabel, questionJob, stoppedAction, windowLabel } from '../away';
+import { InboxGroup, InboxItem, ReviewItem, isBeingChecked, isReview, pendingHeld, reviewWord, wallNext } from '../api/inbox';
+import { pocketApi, wallPhotoUrl } from '../pocketApi';
 import {
   BatchRow,
   Crumb,
@@ -59,7 +62,7 @@ import {
 import { localClock } from '../clock';
 import { runAgain, runAgainId } from '../routineRunAgain';
 import { fixLabel } from '../toolFailures';
-import { type DeskItem, DeskNeedsRow, openDeskItems, useDeskAnswers, useDeskItems, withoutDeskItems } from './results/PocketDesk';
+import { type DeskChatLink, type DeskItem, DeskNeedsRow, openDeskItems, useDeskAnswers, useDeskItems, withoutDeskItems } from './results/PocketDesk';
 
 export const WIDE_QUERY = '(min-width: 1024px)';
 
@@ -188,7 +191,8 @@ const ReviewSubline: React.FC<{ item: ReviewItem }> = ({ item }) => {
 };
 
 const AwaySubline: React.FC<{ item: InboxItem }> = ({ item }) => {
-  const { label, tone } = itemLabel(item as AwayItem);
+  // party-card-and-results: a Photo Wall row is no away kind; it says what waits.
+  const { label, tone } = item.kind === 'pocket_wall' ? { label: 'Photos to check', tone: 'amber' } : itemLabel(item as AwayItem);
   const toneText = tone === 'amber' ? 'text-amber-300' : tone === 'rose' ? 'text-rose-300' : tone === 'emerald' ? 'text-teal-300' : tone === 'sky' ? 'text-sky-300' : 'text-zinc-400';
   const sum = awaySummary(item as AwayItem);
   // 33m: a stopped row titled with the person's request shows its reason here; titled with the reason, it doesn't say it twice.
@@ -227,12 +231,18 @@ interface RowProps {
   onRetry?: (i: InboxItem, approvalId: string) => void;
   /** routine-run-again: Run again on a failed routine run that names its routine. */
   onRunAgain?: (i: InboxItem) => void;
+  /** party-card-and-results: Approve / Hide on a Photo Wall row's next photo (the wall's own host actions). */
+  onWall?: (i: InboxItem, action: 'approve' | 'hide') => void;
   /** A routine's review task in Done: its run's first line, as the run's own row would show it. */
   doneSummary?: string | null;
   /** The conversation it happened in ("@Spring launch"), said before the bot's name like the mockup. */
   place?: string | null;
   /** 0.9.5: a connection row's button opens Settings › Connections; 34h: on that connection's row. */
   onOpenConnections?: (connectionId?: string) => void;
+  /** 0.9.55 (#1262): a Tools step's "Open Tools": Tools › MCP servers on that server's row. */
+  onOpenTools?: (serverId: string | null, serverName: string | null) => void;
+  /** Open steps by id, for a Tools step whose item doesn't carry the marker itself. */
+  steps?: Record<string, HumanStep>;
 }
 
 /** pa4c: a finished quiz's Done meta, "24 players". The end time sits on the row's top line, like every Done row. */
@@ -311,7 +321,11 @@ const PocketRow: React.FC<{ item: InboxItem; selected: boolean; focusable: boole
 
 const QueueRow: React.FC<RowProps> = (props) => (props.item.kind === 'pocket' ? <PocketRow item={props.item} selected={props.selected} focusable={props.focusable} onPick={props.onPick} /> : <AnyRow {...props} />);
 
-const AnyRow: React.FC<RowProps> = ({ item, selected, focusable, wide, busy, onPick, onAnswer, onResolve, onRetry, onRunAgain, doneSummary, place, onOpenConnections }) => {
+const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy, onPick, onAnswer, onResolve, onRetry, onRunAgain, onWall, doneSummary, place, onOpenConnections, onOpenTools, steps }) => {
+  // 0.9.55 (#1262): a step fixed in Tools › MCP servers says so, from the item or else from the step's own record
+  const stepId = raw.kind === 'stopped' ? (raw as AwayItem).human_step_id : null;
+  const toolsFix = stepId ? toolsFixOf(raw as AwayItem) ?? toolsFixOf(steps?.[stepId]) : null;
+  const item: InboxItem = toolsFix && (raw as AwayItem).fix_in !== 'tools' ? ({ ...raw, fix_in: 'tools', tools_server: toolsFix.server, tools_server_id: toolsFix.serverId } as InboxItem) : raw;
   const stopped = isReview(item) ? null : stoppedAction(item as AwayItem);
   const runId = isReview(item) || !onRunAgain ? null : runAgainId(item as AwayItem);
   const review = isReview(item) ? item : null;
@@ -328,6 +342,12 @@ const AnyRow: React.FC<RowProps> = ({ item, selected, focusable, wide, busy, onP
   const doneRow = !review && isDoneGroup(item.group) && opensInPane(item);
   // done-check: one word before the summary on done rows whose item says how it was checked.
   const check = isDoneGroup(item.group) ? knownChecked(item.checked) : null;
+  // m8: which job a teammate's question belongs to, "for Compare three caterers · Planner"
+  const job = questionJob(item);
+  const wall = wallNext(item);
+  // Mira's design check fix 3: only the tapped wall button shows it is working; both stay disabled.
+  const [wallTap, setWallTap] = useState<'approve' | 'hide' | null>(null);
+  const wallBusy = busy === item.id ? wallTap : null;
   return (
     <li role="presentation" className={`relative rounded-xl border transition-colors ${tint}`} data-row={item.id} data-group={item.group}>
       <div
@@ -369,6 +389,11 @@ const AnyRow: React.FC<RowProps> = ({ item, selected, focusable, wide, busy, onP
             </time>
           </span>
           <span className="block mt-0.5 text-sm font-semibold text-zinc-100 break-words max-md:line-clamp-3 md:truncate">{title}</span>
+          {job && (
+            <span className="block mt-0.5 text-xs text-zinc-400 truncate" title={job} data-question-job>
+              {job}
+            </span>
+          )}
           <span className="block mt-1 text-xs">
             {review && (doneSummary || check) ? (
               <span className="block text-zinc-400 max-md:line-clamp-2 md:truncate" data-done-summary>
@@ -464,6 +489,49 @@ const AnyRow: React.FC<RowProps> = ({ item, selected, focusable, wide, busy, onP
         </div>
       )}
 
+      {toolsFix && onOpenTools && (
+        <div className="px-3 pb-3 pl-[54px]">
+          <button type="button" onClick={() => onOpenTools(toolsFix.serverId, toolsFix.server)} className={`${plainBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`} data-open-tools={item.id}>
+            <Plug size={12} aria-hidden="true" />
+            Open Tools
+          </button>
+        </div>
+      )}
+
+      {wall && onWall && (
+        <div role="group" aria-label={`Next photo: ${title}`} className="px-3 pb-3 pl-[54px] flex items-center gap-2" data-wall-row={item.id}>
+          <img
+            src={wallPhotoUrl(wall.code, wall.id)}
+            alt={wall.by ? `Photo from ${wall.by}` : 'Waiting photo'}
+            loading="lazy"
+            className="w-12 h-12 shrink-0 rounded-md object-cover bg-zinc-800"
+            data-wall-thumb={wall.id}
+          />
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => (setWallTap('approve'), onWall(item, 'approve'))}
+            className={`${okBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`}
+            aria-busy={wallBusy === 'approve' || undefined}
+            data-wall-approve={wall.id}
+          >
+            {wallBusy === 'approve' ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Check size={12} aria-hidden="true" />}
+            {wallBusy === 'approve' ? 'Approving…' : 'Approve'}
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => (setWallTap('hide'), onWall(item, 'hide'))}
+            className={`${plainBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`}
+            aria-busy={wallBusy === 'hide' || undefined}
+            data-wall-hide={wall.id}
+          >
+            {wallBusy === 'hide' ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <EyeOff size={12} aria-hidden="true" />}
+            {wallBusy === 'hide' ? 'Hiding…' : 'Hide'}
+          </button>
+        </div>
+      )}
+
       {item.kind === 'connection' && onOpenConnections && (
         <div className="px-3 pb-3 pl-[54px]">
           <button type="button" onClick={() => onOpenConnections(item.fix?.connection_id ?? undefined)} className={`${plainBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`} data-reconnect={item.id}>
@@ -473,7 +541,7 @@ const AnyRow: React.FC<RowProps> = ({ item, selected, focusable, wide, busy, onP
         </div>
       )}
 
-      {busy === item.id && !review && (
+      {busy === item.id && !review && !(wall && onWall) && (
         <p className="px-3 pb-3 pl-[54px] inline-flex items-center gap-1.5 text-[11px] text-zinc-400">
           <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> {runId ? 'Starting…' : 'Sending…'}
         </p>
@@ -787,6 +855,10 @@ export interface InboxNewProps {
   onBack?: () => void;
   /** 0.9.5: a connection row's button opens Settings › Connections; 34h: on that connection's row. */
   onOpenConnections?: (connectionId?: string) => void;
+  /** 0.9.55 (#1262): a Tools step row's "Open Tools". */
+  onOpenTools?: (serverId: string | null, serverName: string | null) => void;
+  /** Open human steps by id, so a Tools step row knows it is one. */
+  steps?: Record<string, HumanStep>;
   /** The back crumb: return to the page the item was opened from. */
   onCrumb?: (c: Exclude<Crumb, null>) => void;
   top?: React.ReactNode;
@@ -828,6 +900,8 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   onApprovalResolved,
   onBack,
   onOpenConnections,
+  onOpenTools,
+  steps,
   onCrumb,
   top,
   now = Date.now(),
@@ -905,6 +979,24 @@ export const InboxNew: React.FC<InboxNewProps> = ({
     writeItemParam(selValid && selectedId !== 'batch' ? selectedId : null);
   }, [selValid, selectedId]);
 
+  // desk-cap-row: "Answer in Bell's chat" opens the desk bot's chat the way a pocket row does (thread, else its 1:1).
+  const openDeskChat = useCallback(
+    (it: DeskItem, l: DeskChatLink) =>
+      onOpen({
+        kind: 'pocket',
+        id: it.id,
+        kwant_id: l.kwant_id,
+        kwant_name: it.kwant_name,
+        title: `${it.guest_name} needs you`,
+        summary: it.text,
+        status: 'waiting',
+        timestamp: it.asked_at,
+        link: { thread_id: l.thread_id, channel_id: null, direct_kwant_id: l.kwant_id },
+        message_id: null,
+      } as unknown as AwayItem),
+    [onOpen],
+  );
+
   const pick = useCallback(
     (i: InboxItem) => {
       if (opensInPane(i)) {
@@ -950,6 +1042,17 @@ export const InboxNew: React.FC<InboxNewProps> = ({
       // Skipped is news, not success: the info tone (Mira's design check, fix 2).
       return r === 'skipped' ? { text: `${t} is already running, so nothing new started.`, tone: 'info' } : { text: `Started: ${t}`, tone: 'ok' };
     });
+  // party-card-and-results: the wall row acts on its next photo through the wall's own host actions; the reload
+  // then shows the next one, or drops the row when none waits.
+  const onWall = (item: InboxItem, action: 'approve' | 'hide') => {
+    const w = wallNext(item);
+    if (!w) return;
+    const who = w.by ? ` from ${w.by}` : '';
+    return act(item, () => pocketApi.hostAction(w.code, action, { ids: [w.id] }), false, () => ({
+      text: action === 'approve' ? `Approved the photo${who}. It's on the wall now.` : `Hid the photo${who}. Guests won't see it.`,
+      tone: 'ok',
+    }));
+  };
   const onResolve = (item: InboxItem, decision: ApprovalDecision, withoutBackup?: boolean, reason?: string) =>
     act(
       item,
@@ -1072,9 +1175,12 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                   onResolve={onResolve}
                   onRetry={onRetry}
                   onRunAgain={onRunAgain}
+                  onWall={onWall}
                   doneSummary={sections.runFor[i.id]?.summary || null}
                   place={i.link?.channel_id ? (placeName?.(i.link.channel_id) ?? null) : null}
                   onOpenConnections={onOpenConnections}
+                  onOpenTools={onOpenTools}
+                  steps={steps}
                 />
               );
               return (
@@ -1089,7 +1195,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                   {count > 0 || withBatch ? (
                     <ul role="presentation" className="space-y-2">
                       {deskRows.map((it) => (
-                        <DeskNeedsRow key={it.id} item={it} />
+                        <DeskNeedsRow key={it.id} item={it} onOpenChat={openDeskChat} />
                       ))}
                       {rows.slice(0, key === 'done' ? reviewsEnd : rows.length).map(row)}
                       {withBatch && (

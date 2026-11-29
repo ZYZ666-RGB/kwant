@@ -185,13 +185,27 @@ pub fn reminder_copy(title: &str, zone: &Zone, starts_at: DateTime<Utc>, opens_a
 /// The results' words: `(notification title, notification body, chat line)`. Counts only, the
 /// same for every kit (Mira's copy check: the title says which pocket, the body the outcome).
 pub fn results_copy(title: &str, players: usize, has_chat: bool) -> (String, String, String) {
+    results_copy_as(("player", "players"), title, players, has_chat)
+}
+
+/// [`results_copy`] with the kit's words for who took part ([`super::kits::Kit::taking_part`]):
+/// "6 people took part." for a Secret Santa.
+pub fn results_copy_as(words: (&str, &str), title: &str, players: usize, has_chat: bool) -> (String, String, String) {
+    results_copy_with(words, None, title, players, has_chat)
+}
+
+/// [`results_copy_as`] with the kit's own outcome ([`super::kits::Kit::ended_line`]) said
+/// instead of the count when it has one (party-card-and-results, m1): "Party theme has ended.
+/// Winter wonderland wins with 6 of 8."
+pub fn results_copy_with((one, many): (&str, &str), outcome: Option<&str>, title: &str, players: usize, has_chat: bool) -> (String, String, String) {
     let t = short_title(title);
-    let who = match players {
-        0 => "Nobody joined.".to_string(),
-        1 => "1 player took part.".to_string(),
-        n => format!("{n} players took part."),
+    let who = match (outcome.map(str::trim).filter(|o| !o.is_empty()), players) {
+        (Some(o), _) => o.to_string(),
+        (None, 0) => "Nobody joined.".to_string(),
+        (None, 1) => format!("1 {one} took part."),
+        (None, n) => format!("{n} {many} took part."),
     };
-    let body = if has_chat && players > 0 { format!("{who} The results are in your chat.") } else { who.clone() };
+    let body = if has_chat && (players > 0 || outcome.is_some()) { format!("{who} The results are in your chat.") } else { who.clone() };
     (format!("{t} has ended"), body, format!("{t} has ended. {who}"))
 }
 
@@ -205,6 +219,9 @@ pub(crate) fn when_line(zone: &Zone, starts_at: DateTime<Utc>) -> String {
 /// `results.names_deleted_at` records when. Team names, points and the winner stay (Mira's
 /// copy check: the Ended card promises "Names and answers are deleted on …").
 pub fn blank_names(block: &mut Value, at: DateTime<Utc>) {
+    if let Some(g) = block.get_mut("gather").and_then(Value::as_object_mut) {
+        blank_gather_names(g);
+    }
     let Some(results) = block.get_mut("results").and_then(Value::as_object_mut) else { return };
     if let Some(teams) = results.get_mut("teams").and_then(Value::as_array_mut) {
         for team in teams.iter_mut().filter_map(Value::as_object_mut) {
@@ -214,6 +231,44 @@ pub fn blank_names(block: &mut Value, at: DateTime<Utc>) {
         }
     }
     results.insert("names_deleted_at".into(), json!(at));
+}
+
+/// party-card-and-results: every RSVP, sign-up or vote card in a bot reply's stored block set
+/// loses its guests' names and words, as [`blank_names`] does for a results post. Other blocks,
+/// and a pocket block of any other kit, stay as they are.
+pub fn blank_reply_cards(set: &mut Value, at: DateTime<Utc>) {
+    let Some(blocks) = set.get_mut("blocks").and_then(Value::as_array_mut) else { return };
+    for b in blocks.iter_mut().filter(|b| b["type"] == "pocket") {
+        if b.get("gather").is_some_and(Value::is_object) {
+            blank_names(b, at);
+        }
+    }
+}
+
+/// party-card-and-results: an ended RSVP, sign-up or vote card loses every guest's name and
+/// words: its lists of people empty (the card still draws them empty) and its counts, options and
+/// summary stay. Nothing is added, so the chat draws the card as before, without names.
+fn blank_gather_names(g: &mut serde_json::Map<String, Value>) {
+    for k in ["people", "voters", "not_answered", "drafts", "moved_up"] {
+        if g.get(k).is_some_and(Value::is_array) {
+            g.insert(k.into(), json!([]));
+        }
+    }
+    if let Some(slots) = g.get_mut("slots").and_then(Value::as_array_mut) {
+        for slot in slots.iter_mut().filter_map(Value::as_object_mut) {
+            for k in ["people", "waiting_people"] {
+                if slot.get(k).is_some_and(Value::is_array) {
+                    slot.insert(k.into(), json!([]));
+                }
+            }
+        }
+    }
+    if let Some(not_yet) = g.get_mut("paid").and_then(|p| p.get_mut("not_yet")).filter(|v| v.is_array()) {
+        *not_yet = json!([]);
+    }
+    if let Some(other) = g.get_mut("food").and_then(|f| f.get_mut("other")).filter(|v| v.is_array()) {
+        *other = json!([]);
+    }
 }
 
 /// The kit's results when they fit the card's shape (1-12 teams), else `Null`.
@@ -233,7 +288,12 @@ pub fn ended_block(s: &Snapshot, sched: Option<&ScheduleRow>, zone: &Zone) -> Va
         .map(|k| k.results(&super::kits::KitCtx::new(&s.spec, &s.players, Utc::now()), &s.kit_state))
         .map_or(Value::Null, fitting_results);
     let winner = results["teams"].as_array().and_then(|a| a.first()).map(|t| json!({ "name": t["name"], "points": t["points"] }));
-    json!({
+    // party-card-and-results: an RSVP, sign-up, vote or wall ends as its own card (`gather` or
+    // `wall`, never `results`), which the chat draws; a vote that never closed has none
+    let party = matches!(s.row.kit.as_str(), super::gather::ID | super::wall::ID);
+    let part = if party { crate::server::smart_results::pocket::party_part(&s.row.kit, &s.spec, &s.kit_state, &s.players, true, Utc::now(), None) } else { None };
+    let results = if party { Value::Null } else { results };
+    let mut block = json!({
         "id": format!("pocket-{}-ended", s.row.code),
         "type": "pocket",
         "title": null,
@@ -252,9 +312,29 @@ pub fn ended_block(s: &Snapshot, sched: Option<&ScheduleRow>, zone: &Zone) -> Va
         "opens_line": null,
         "live": null,
         "join": null,
-        "ended": { "at": s.row.ended_at, "winner": winner, "stats": null, "deletes_on": s.row.expires_at },
+        "ended": ended_part(zone, s.row.ended_at, s.row.expires_at, winner),
         "budget": null,
         "results": results,
+    });
+    if let Some((_, mut part)) = part {
+        // The chat keeps this card after the pocket is gone: an ended RSVP, sign-up or vote card
+        // carries no guest's name from the start (the host page still lists them until expiry)
+        if let Some(g) = part.as_object_mut().filter(|_| s.row.kit == super::gather::ID) {
+            blank_gather_names(g);
+        }
+        block[s.row.kit.as_str()] = part;
+    }
+    block
+}
+
+/// The card's `ended`: when it ended and the day names are deleted, as the card prints them ("10:12 PM",
+/// "Fri, Dec 4") in the person's zone, not raw timestamps (quiz-card-and-results).
+fn ended_part(zone: &Zone, ended_at: Option<DateTime<Utc>>, expires_at: Option<DateTime<Utc>>, winner: Option<Value>) -> Value {
+    json!({
+        "at": ended_at.map(|t| clock(zone.local(t))),
+        "winner": winner,
+        "stats": null,
+        "deletes_on": expires_at.map(|t| zone.local(t).format("%a, %b %-d").to_string()),
     })
 }
 
@@ -428,7 +508,10 @@ pub async fn run_once(state: &AppState, now: DateTime<Utc>) -> Ran {
         Err(e) => tracing::warn!("pocket apps: couldn't list ended pockets: {e}"),
     }
     // pa14b: the Wall's best 30, the morning after it closed (ended walls keep their photos)
-    ran.picks = super::wall_pick::run_due(state, now).await;
+    // pocket-switch-santa-alone: the pick is a bot turn, so it needs `wall` itself on
+    if super::enabled_for(&state.db, super::wall::ID).await {
+        ran.picks = super::wall_pick::run_due(state, now).await;
+    }
     ran
 }
 
@@ -452,9 +535,32 @@ async fn forget_names(state: &AppState, now: DateTime<Utc>) -> usize {
                     tracing::warn!("pocket apps: couldn't clear names from a results message: {e}");
                     continue;
                 }
+                // The chat's results card is a stored copy of the block: it loses the names too
+                m.results = match state.db.refresh_pocket_results(&id, &meta).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        tracing::warn!("pocket apps: couldn't clear names from a results card: {e}");
+                        continue;
+                    }
+                };
                 m.meta = Some(meta.to_string());
                 let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&m).unwrap_or(Value::Null) });
                 done += 1;
+            } else {
+                // party-card-and-results (Rigel's QA finding 1): a bot reply whose RSVP, sign-up or
+                // vote card is a stored copy of the host's view loses its guests' names and words
+                match state.db.edit_stored_results(&id, |set| blank_reply_cards(set, now)).await {
+                    Ok(Some(v)) => {
+                        m.results = Some(v);
+                        let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&m).unwrap_or(Value::Null) });
+                        done += 1;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::warn!("pocket apps: couldn't clear names from a reply's pocket card: {e}");
+                        continue;
+                    }
+                }
             }
         }
         let _ = state.db.pocket_result_post_delete(&id).await;
@@ -498,7 +604,10 @@ async fn post_results(state: &AppState, code: &str, now: DateTime<Utc>) -> PResu
     let row = state.db.pocket_schedule(code).await?;
     let zone = Zone::parse(row.as_ref().map_or("UTC", |r| r.zone.as_str()));
     let origin = row.as_ref().and_then(origin_of);
-    let (_, _, line) = results_copy(&s.row.title, s.player_count(), true);
+    let words = s.kit().map_or(("player", "players"), |k| k.taking_part());
+    // m1: the kit's own outcome ("Winter wonderland wins with 6 of 8.") when it has one
+    let outcome = s.kit().and_then(|k| k.ended_line(&super::kits::KitCtx::new(&s.spec, &s.players, now), &s.kit_state));
+    let (_, _, line) = results_copy_with(words, outcome.as_deref(), &s.row.title, s.player_count(), true);
     let posted = match &origin {
         Some(o) => {
             let mut block = ended_block(&s, row.as_ref(), &zone);
@@ -519,7 +628,7 @@ async fn post_results(state: &AppState, code: &str, now: DateTime<Utc>) -> PResu
         }
         None => false,
     };
-    let (title, body, _) = results_copy(&s.row.title, s.player_count(), posted);
+    let (title, body, _) = results_copy_with(words, outcome.as_deref(), &s.row.title, s.player_count(), posted);
     notify(state, origin.as_ref(), &s, title, body).await;
     Ok(true)
 }
@@ -666,6 +775,20 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_santa_ends_with_people_not_players() {
+        use crate::pocket::{kits::Kit, quiz_kit::QuizPocket, santa::Santa};
+        let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        let santa = Santa.taking_part();
+        assert_eq!(results_copy_as(santa, "Office Santa", 6, true), s("Office Santa has ended", "6 people took part. The results are in your chat.", "Office Santa has ended. 6 people took part."));
+        assert_eq!(results_copy_as(santa, "Office Santa", 1, false), s("Office Santa has ended", "1 person took part.", "Office Santa has ended. 1 person took part."));
+        assert_eq!(results_copy_as(santa, "Office Santa", 0, true).2, "Office Santa has ended. Nobody joined.");
+        // Every other kit keeps "players", byte for byte
+        let quiz = QuizPocket.taking_part();
+        assert_eq!(results_copy_as(quiz, "Pub quiz", 9, true), results_copy("Pub quiz", 9, true));
+        assert_eq!(results_copy_as(quiz, "Pub quiz", 1, false), results_copy("Pub quiz", 1, false));
+    }
+
+    #[test]
     fn the_words_name_the_title_and_times_only() {
         let z = Zone::Named("UTC".into());
         let w = utc(2026, 11, 27, 20, 0);
@@ -690,6 +813,15 @@ mod tests {
         assert_eq!(when_line(&z, w - Duration::minutes(30)), "Fri, Nov 27 · 7:30 PM");
         let long = "x".repeat(200);
         assert_eq!(short_title(&long).chars().count(), TITLE_CHARS);
+    }
+
+    #[test]
+    fn the_ended_part_says_its_times_in_the_persons_zone() {
+        let z = zone_for(None, Some(DateTime::parse_from_rfc3339("2026-11-27T20:00:00+01:00").unwrap()));
+        let winner = Some(json!({ "name": "Quizzly Bears", "points": 34 }));
+        let e = ended_part(&z, Some(utc(2026, 11, 27, 21, 12)), Some(utc(2026, 12, 4, 23, 30)), winner.clone());
+        assert_eq!(e, json!({ "at": "10:12 PM", "winner": winner, "stats": null, "deletes_on": "Sat, Dec 5" }));
+        assert_eq!(ended_part(&z, None, None, None), json!({ "at": null, "winner": null, "stats": null, "deletes_on": null }));
     }
 
     #[test]

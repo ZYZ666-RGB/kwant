@@ -114,7 +114,8 @@ pub fn card(s: &Snapshot) -> Value {
 }
 
 async fn list(State(state): State<AppState>) -> PResult<Json<Value>> {
-    let enabled = super::enabled(&state.db).await;
+    let switch = super::switch(&state.db).await;
+    let enabled = switch.any();
     let mut pockets = Vec::new();
     if enabled {
         for row in state.db.pocket_list().await? {
@@ -126,13 +127,20 @@ async fn list(State(state): State<AppState>) -> PResult<Json<Value>> {
     Ok(Json(json!({
         "enabled": enabled,
         "pocket_port": if enabled { super::pocket_port(&state.config) } else { None },
-        "kits": if enabled { super::kits::kit_ids() } else { Vec::new() },
+        "kits": switch.kits(),
+        // pa12 L1: "Make your own" is on (`pocket_make` on and `pocket_apps` letting `made` through)
+        "make": switch.allows(super::kits::MADE_ID),
         "pockets": pockets,
     })))
 }
 
 async fn create(State(state): State<AppState>, Json(req): Json<super::CreateRequest>) -> PResult<Response> {
     on(&state).await?;
+    // pocket-switch-santa-alone: a kit the switch doesn't name makes nothing (an unknown kit
+    // still answers `unknown_kit` from the core)
+    if super::kits::kit(&req.kit).is_some() && !super::enabled_for(&state.db, &req.kit).await {
+        return Err(off());
+    }
     let (s, host_key) = super::create(&state, req).await?;
     Ok((StatusCode::CREATED, Json(json!({ "pocket": card(&s), "host_key": host_key }))).into_response())
 }
@@ -167,6 +175,9 @@ async fn read_json(state: &AppState, s: &Snapshot) -> PResult<Value> {
     let now = chrono::Utc::now();
     let ctx = super::kits::KitCtx::new(&s.spec, &s.players, now);
     let mut summary = s.kit().map(|k| k.host_summary(&ctx, &s.kit_state));
+    if let Some(sum) = summary.as_mut() {
+        super::wall_pick::fill_delete_on(s, sum);
+    }
     // pa13a: the front desk card names the answering bot and its model (for the cost line)
     if s.kit().is_some_and(|k| k.answer_bot()) {
         if let Some(sum) = summary.as_mut() {
@@ -177,7 +188,11 @@ async fn read_json(state: &AppState, s: &Snapshot) -> PResult<Value> {
             }
         }
     }
-    let host_view = s.kit().map(|k| k.view(&ctx, &s.kit_state, &Viewer::Host));
+    let host_view = s.kit().map(|k| {
+        let mut v = super::host_view_with_locks(s, k.view(&ctx, &s.kit_state, &Viewer::Host));
+        super::wall_pick::fill_delete_on(s, &mut v);
+        v
+    });
     let join = super::address::join(state, s).await;
     Ok(json!({ "pocket": card(s), "summary": summary, "removed": counts.removed, "host_view": host_view, "join": join }))
 }

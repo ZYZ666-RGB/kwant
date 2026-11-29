@@ -26,6 +26,7 @@ use kwnt::{
         missions::{self, truth_ledger},
         AppState,
     },
+    drivers::events::RuntimeEvent,
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
@@ -489,6 +490,125 @@ async fn shared_facts_need_the_person_and_reach_the_team_block() {
     // Expired: out of the prompt
     person(&e, "POST", &format!("/api/facts/{fid}/expire"), Some(json!({}))).await;
     assert!(!prompt(&e, &a).await.contains("Invoices go out"));
+}
+
+/// A self tool's reply text and whether it was an error.
+async fn tool_any(e: &Env, token: &str, name: &str, args: Value) -> (String, bool) {
+    let rpc = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    let (status, v) = call(&e.app, "POST", "/api/mcp/self", Some(token), None, Some(rpc)).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    (v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string(), v["result"]["isError"] == json!(true))
+}
+
+async fn fact_id_of(e: &Env, statement: &str) -> String {
+    sqlx::query_as::<_, (String,)>("SELECT id FROM knowledge_facts WHERE statement = ?").bind(statement).fetch_one(&e.pool).await.unwrap().0
+}
+
+/// The `fact_proposed` notices sent so far: (kwant_id, title, body).
+fn proposed_notices(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let RuntimeEvent::Notify { kind, kwant_id, title, body, .. } = ev {
+            if kind == "fact_proposed" {
+                out.push((kwant_id, title, body));
+            }
+        }
+    }
+    out
+}
+
+/// What `reader` finds for `words` and whether `fact_get` on `fid` answers it.
+async fn sees(e: &Env, token: &str, words: &str, fid: &str) -> (bool, bool) {
+    let (found, _) = tool_any(e, token, "fact_search", json!({"q": words})).await;
+    let (got, err) = tool_any(e, token, "fact_get", json!({"id": fid})).await;
+    (found.contains(fid), !err && got.contains(fid))
+}
+
+// proposed-fact-stays-proposed: a bot's proposed space fact reaches the person (a notice) and stays
+// with its author until the person confirms it; before, a second bot already quoted it to a customer.
+#[tokio::test]
+async fn a_proposed_space_fact_stays_with_its_author_until_the_person_confirms_it() {
+    let e = setup().await;
+    ledger_on(&e).await;
+    let shop = bot(&e, "ShopHelper").await;
+    let counter = bot(&e, "Counter").await;
+    let (_, shop_token) = turn(&e, &shop).await;
+    let (_, counter_token) = turn(&e, &counter).await;
+    let mut rx = e.state.event_sender.subscribe();
+
+    let statement = "Shop open Tue–Sat 7:00–15:00";
+    let reply = tool(&e, &shop_token, "fact_propose", json!({"statement": statement, "scope": "space"})).await;
+    let fid = fact_id_of(&e, statement).await;
+    assert_eq!(reply, format!("Proposed {fid} for your space. The person has been told; other bots use it once the person confirms. Until then only you see it."));
+    assert!(!reply.contains("nobody sees it"), "{reply}");
+    // The person is told, in the bot's name, with the statement
+    assert_eq!(proposed_notices(&mut rx), vec![(shop.id.clone(), "ShopHelper: wants everyone to know".to_string(), statement.to_string())]);
+
+    // Its author still finds it; another bot doesn't, by search, by id, to cite or to dispute
+    assert_eq!(sees(&e, &shop_token, "Shop open", &fid).await, (true, true));
+    assert_eq!(sees(&e, &counter_token, "Shop open", &fid).await, (false, false));
+    let (found, _) = tool_any(&e, &counter_token, "fact_search", json!({"q": "Shop open"})).await;
+    assert_eq!(found, "No matching facts.");
+    let (got, err) = tool_any(&e, &counter_token, "fact_get", json!({"id": fid})).await;
+    assert!(err && got == format!("No fact {fid} that you can see."), "{got}");
+    let own = saved_id(&tool(&e, &counter_token, "memory_add", json!({"text": "Counter keeps receipts in the drawer"})).await);
+    let (got, err) = tool_any(&e, &counter_token, "fact_dispute", json!({"fact_id": fid, "other_id": own, "why": "hours"})).await;
+    assert!(err && got.contains("Both facts must be ones you can see"), "{got}");
+
+    // Once the person accepts it, every bot reads it
+    person(&e, "POST", &format!("/api/facts/{fid}/accept"), None).await;
+    assert_eq!(sees(&e, &counter_token, "Shop open", &fid).await, (true, true));
+    assert_eq!(sees(&e, &shop_token, "Shop open", &fid).await, (true, true));
+
+    // A bot's own notes are unchanged: it keeps reading them, nobody else does, and no notice is sent
+    let note = tool(&e, &counter_token, "fact_propose", json!({"statement": "Counter keeps the float in the blue tin", "scope": "bot"})).await;
+    assert!(note.starts_with("Saved as note ["), "{note}");
+    let (found, _) = tool_any(&e, &counter_token, "fact_search", json!({"q": "blue tin"})).await;
+    assert!(found.contains("blue tin"), "{found}");
+    let (found, _) = tool_any(&e, &shop_token, "fact_search", json!({"q": "blue tin"})).await;
+    assert_eq!(found, "No matching facts.");
+    assert!(proposed_notices(&mut rx).is_empty());
+}
+
+#[tokio::test]
+async fn a_proposed_team_fact_stays_with_its_author_until_the_person_confirms_it() {
+    let e = setup().await;
+    ledger_on(&e).await;
+    let lead = bot(&e, "Lead").await;
+    let mate = bot(&e, "Mate").await;
+    let input = kwnt::db::models::NewTeam {
+        name: "Bakery".into(),
+        description: None,
+        icon: None,
+        lead_kwant_id: lead.id.clone(),
+        member_kwants: vec![mate.id.clone()],
+        workspace_path: None,
+        repo_url: None,
+    };
+    let team = e.state.db.create_team(&SpaceId::default_space(), &input).await.unwrap().id;
+    let (_, lead_token) = turn(&e, &lead).await;
+    let (_, mate_token) = turn(&e, &mate).await;
+    let mut rx = e.state.event_sender.subscribe();
+
+    // A key in the statement never reaches the phone, and a long one is clipped at a word
+    let statement = format!("The supplier portal login is api_key=sk-live-4f9a8b7c6d5e4f3a2b1c0d9e and {}", "the rye order goes in on Mondays ".repeat(8).trim());
+    let reply = tool(&e, &lead_token, "fact_propose", json!({"statement": statement, "scope": "team", "team_id": team})).await;
+    let fid = fact_id_of(&e, &statement).await;
+    assert_eq!(reply, format!("Proposed {fid} for your team. The person has been told; other bots use it once the person confirms. Until then only you see it."));
+    let notices = proposed_notices(&mut rx);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let (kwant_id, title, body) = &notices[0];
+    assert_eq!((kwant_id.as_str(), title.as_str()), (lead.id.as_str(), "Lead: wants your team to know"));
+    assert!(!body.contains("sk-live-4f9a8b7c6d5e4f3a2b1c0d9e"), "{body}");
+    assert!(body.starts_with("The supplier portal login is") && body.ends_with('…'), "{body}");
+    assert!(body.chars().count() <= kwnt::server::push::PUSH_BODY_CHARS, "{body}");
+    let last = body.trim_end_matches('…').rsplit(' ').next().unwrap();
+    assert!(statement.split(' ').any(|w| w == last), "cut at a word: {body}");
+
+    assert_eq!(sees(&e, &lead_token, "rye order", &fid).await, (true, true));
+    assert_eq!(sees(&e, &mate_token, "rye order", &fid).await, (false, false));
+    person(&e, "POST", &format!("/api/facts/{fid}/accept"), None).await;
+    assert_eq!(sees(&e, &mate_token, "rye order", &fid).await, (true, true));
 }
 
 #[tokio::test]

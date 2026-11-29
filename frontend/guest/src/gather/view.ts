@@ -72,7 +72,8 @@ export interface Facts {
   slots: Slot[];
   // vote
   show_live_count: boolean;
-  ballot?: { kind: 'one_pick' | 'ranked'; options: Option[]; in_play: number[] };
+  /** `revotes`: how many times the host chose "vote again", so a phone knows its kept order is from an earlier round. */
+  ballot?: { kind: 'one_pick' | 'ranked'; options: Option[]; in_play: number[]; revotes: number };
   voted?: number;
 }
 
@@ -114,6 +115,11 @@ export interface GatherView {
   counts?: { yes: number; maybe: number; no: number; coming: number };
   /** RSVP names + Yes / Maybe / No, only with show_names. */
   people: (Person & { answer: Answer })[] | null;
+  /**
+   * rsvp-names-switch: the host turned names on after this guest answered, so their name stays off everyone's list
+   * until they tap "Show my name" or answer again. Only on an RSVP or sign-up, only while names are on.
+   */
+  names_notice: boolean;
   live: Votes[] | null;
   result: Result | null;
 }
@@ -249,7 +255,7 @@ export function factsFrom(x: unknown): Facts | undefined {
     show_live_count: f?.show_live_count === true,
     ballot:
       face === 'vote' && (kind === 'one_pick' || kind === 'ranked') && options.length
-        ? { kind, options, in_play: list(b?.in_play).filter((o): o is number => count(o) !== undefined && options.some((x) => x.option === o)) }
+        ? { kind, options, in_play: list(b?.in_play).filter((o): o is number => count(o) !== undefined && options.some((x) => x.option === o)), revotes: count(b?.revotes) ?? 0 }
         : undefined,
     voted: count(f?.voted),
   };
@@ -330,6 +336,7 @@ export function gatherFrom(json: unknown): { view: GatherView; version?: number 
             }),
           )
         : null,
+    names_notice: !!seat && facts.face !== 'vote' && facts.show_names && kv.names_notice === true,
     // Live 1st choices only for a guest who voted, while voting is open (the server decides; this only reads).
     live: facts.face === 'vote' && seat && facts.phase === 'open' && Array.isArray(kv.live) ? some(kv.live.map((x) => votesFrom(x, names))) : null,
     result: facts.face === 'vote' ? resultFrom(kv.result, names) : null,
@@ -372,9 +379,11 @@ const host = (f: Facts): string => f.host_name ?? 'The host';
 
 /**
  * The who-sees line (design "For Iris" 3), generated from the fields the host turned on: [who, what] pairs, the who
- * part in bold. Never hard-coded per pocket.
+ * part in bold. Never hard-coded per pocket. `unnamed`: this guest's name is still hidden after the host turned names
+ * on (names_notice), so the line reads as with names off, which is what is true for them (Mira, copy-check.md 6).
  */
-export function whoSees(f: Facts): [string, string][] {
+export function whoSees(f: Facts, unnamed = false): [string, string][] {
+  if (unnamed && f.show_names) f = { ...f, show_names: false };
   const h = host(f);
   const has = (x: string) => f.fields.includes(x);
   if (f.face === 'rsvp') {
@@ -396,7 +405,8 @@ export function whoSees(f: Facts): [string, string][] {
   }
   const ranked = f.ballot?.kind === 'ranked';
   const out: [string, string][] = [[`${h} sees`, ` that you voted, not ${ranked ? 'your order' : 'what'}.`]];
-  if (f.show_live_count) out.push(['Everyone sees', ' the totals after voting.']);
+  // Every guest gets `result` at the close (gather.rs guest view), with or without show_live_count
+  out.push(['Everyone sees', ' the totals when voting closes.']);
   return out;
 }
 

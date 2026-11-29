@@ -154,7 +154,9 @@ function validSlot(v: unknown, i: number): GatherSlot | undefined {
   const people = arr(v.people, v.cap);
   const waitingPeople = arr(v.waiting_people, 50);
   const waiting = v.waiting === undefined || v.waiting === null ? (waitingPeople?.length ?? 0) : isCount(v.waiting) ? v.waiting : undefined;
-  if (!people || !waitingPeople || waiting === undefined) return undefined;
+  // An ended card keeps `filled` after the names go (people: []), so the count comes from it when it's there.
+  const filled = v.filled === undefined || v.filled === null ? (people?.length ?? 0) : isCount(v.filled) && v.filled <= v.cap ? v.filled : undefined;
+  if (!people || !waitingPeople || waiting === undefined || filled === undefined) return undefined;
   const who: GatherSlot['who'] = [];
   for (const w of people) {
     if (!isObj(w) || !firstName(w.name)) return undefined;
@@ -168,7 +170,7 @@ function validSlot(v: unknown, i: number): GatherSlot | undefined {
     if (!isObj(w) || !firstName(w.name)) return undefined;
     names.push(w.name);
   }
-  return { id: String(i), name: v.name, cap: v.cap, who, waiting: names, waiting_count: Math.max(waiting, names.length) };
+  return { id: String(i), name: v.name, cap: v.cap, who, filled: Math.max(filled, who.length), waiting: names, waiting_count: Math.max(waiting, names.length) };
 }
 
 /** `[{option, name?, votes}]`, named from the ballot's options. */
@@ -323,6 +325,8 @@ export function validGather(v: unknown, fallbackTitle?: string, now = new Date()
   const host_name = v.host_name === undefined || v.host_name === null ? null : firstName(v.host_name) ? v.host_name : undefined;
   if ([when, place, price, closes, event, host_name].includes(undefined)) return undefined;
   if (v.show_names !== undefined && v.show_names !== null && typeof v.show_names !== 'boolean') return undefined;
+  const namesHidden = v.names_hidden === undefined || v.names_hidden === null ? 0 : isCount(v.names_hidden) ? v.names_hidden : undefined;
+  if (namesHidden === undefined) return undefined;
   const membersN = v.members === undefined || v.members === null ? 0 : isCount(v.members) ? v.members : undefined;
   const notAnswered = arr(v.not_answered, MAX_PEOPLE);
   if (membersN === undefined || !notAnswered || !notAnswered.every(firstName)) return undefined;
@@ -390,6 +394,7 @@ export function validGather(v: unknown, fallbackTitle?: string, now = new Date()
     deletes_on: showDate(v.expires_at),
     host_name: host_name ?? null,
     show_names: v.show_names !== false,
+    names_hidden: namesHidden,
     members,
     not_answered: notAnswered as string[],
     rsvp,
@@ -408,7 +413,7 @@ export function validGather(v: unknown, fallbackTitle?: string, now = new Date()
 /** The holo "Picked": only on a closed vote with a winner (design "Holo only when earned"). */
 export const earnedPicked = (g: Pick<GatherInfo, 'face' | 'phase' | 'vote'>): boolean => g.face === 'vote' && g.phase === 'closed' && !!g.vote?.winner;
 
-/** Tally's mood for this pocket (design §5): idle while open, working on the Chaser or a live vote, finished when closed or someone moved up, needs_you on a tie. */
+/** Tally's mood for this pocket (design §5): idle while open, working on the Chaser or an open vote, finished when closed or someone moved up, needs_you on a tie. */
 export function gatherMood(g: Pick<GatherInfo, 'face' | 'phase' | 'moved_up'>, nudgesOpen = false): Mood {
   if (g.phase === 'tie') return 'needs_you';
   if (g.phase === 'closed' || g.moved_up) return 'finished';
@@ -454,13 +459,13 @@ export function restaurantList(g: GatherInfo): string {
   const when = [g.when, g.place].filter(Boolean).join(' · ');
   const head = `${g.title}${when ? ` · ${when}` : ''}\n${num(yes.length + guests)} coming${guests ? ` (${num(yes.length)} + ${num(guests)} ${guests === 1 ? 'guest' : 'guests'})` : ''}`;
   const rows = yes.map((p) => `- ${p.name}${p.plus_ones ? ` +${p.plus_ones}` : ''}${p.food ? `: ${p.food}` : ''}`);
-  const food = g.rsvp?.food ? `\nFood needs: ${g.rsvp.food}` : '';
+  const food = g.rsvp?.food ? `\nFood needs (per name below): ${g.rsvp.food}` : '';
   return `${head}${food}\n\n${rows.join('\n')}`;
 }
 
 /** Who brings what, slot by slot. */
 export function whoBringsWhat(g: GatherInfo): string {
-  return [g.title, ...g.slots.map((s) => `${s.name} (${s.who.length} of ${s.cap}): ${s.who.length ? s.who.map((w) => (w.note ? `${w.name} (${w.note})` : w.name)).join(', ') : 'nobody'}`)].join('\n');
+  return [g.title, ...g.slots.map((s) => `${s.name} (${s.filled} of ${s.cap}): ${s.who.length ? s.who.map((w) => (w.note ? `${w.name} (${w.note})` : w.name)).join(', ') : s.filled ? people(s.filled) : 'nobody'}`)].join('\n');
 }
 
 /** The vote's result in one shareable line. */
@@ -485,7 +490,7 @@ export function gatherDoneLine(g: GatherInfo): string {
     const r = g.rsvp!;
     return `${num(r.coming)} coming${r.paid ? ` · ${num(r.paid.ticked)} of ${num(r.paid.of)} paid` : ''}`;
   }
-  const n = g.slots.reduce((a, s) => a + s.who.length, 0);
+  const n = g.slots.reduce((a, s) => a + s.filled, 0);
   return `${people(n)} in ${g.slots.length} ${g.slots.length === 1 ? 'slot' : 'slots'}`;
 }
 
@@ -527,7 +532,7 @@ const GatherChip: React.FC<{ g: GatherInfo }> = ({ g }) => {
       </span>
     );
   }
-  const n = g.face === 'rsvp' ? g.rsvp!.yes + g.rsvp!.maybe + g.rsvp!.no : g.slots.reduce((a, s) => a + s.who.length, 0);
+  const n = g.face === 'rsvp' ? g.rsvp!.yes + g.rsvp!.maybe + g.rsvp!.no : g.slots.reduce((a, s) => a + s.filled, 0);
   return (
     <span className="kw-chip kw-chip-info">
       <Users size={12} aria-hidden="true" />
@@ -595,7 +600,7 @@ const Pips: React.FC<{ n: number; cap: number }> = ({ n, cap }) =>
 export const SlotList: React.FC<{ slots: GatherSlot[] }> = ({ slots }) => (
   <ul className="flex flex-col gap-1.5" aria-label="Slots" data-slots>
     {slots.map((s) => {
-      const full = s.who.length >= s.cap;
+      const full = s.filled >= s.cap;
       return (
         <li
           key={s.id}
@@ -605,10 +610,10 @@ export const SlotList: React.FC<{ slots: GatherSlot[] }> = ({ slots }) => (
           data-slot={s.name}
         >
           <span className="min-w-0 font-semibold text-zinc-50">{s.name}</span>
-          <span className="flex items-center gap-[7px] whitespace-nowrap text-zinc-300 tabular-nums" aria-label={`${s.who.length} of ${s.cap}${full ? ', full' : ''}`}>
-            <Pips n={s.who.length} cap={s.cap} />
+          <span className="flex items-center gap-[7px] whitespace-nowrap text-zinc-300 tabular-nums" aria-label={`${s.filled} of ${s.cap}${full ? ', full' : ''}`}>
+            <Pips n={s.filled} cap={s.cap} />
             <span aria-hidden="true">
-              {s.who.length} of {s.cap}
+              {s.filled} of {s.cap}
             </span>
             {full && (
               <span className="kw-chip" aria-hidden="true">
@@ -616,7 +621,7 @@ export const SlotList: React.FC<{ slots: GatherSlot[] }> = ({ slots }) => (
               </span>
             )}
           </span>
-          <span className="col-span-2 min-w-0 text-zinc-300 sm:col-span-1">{s.who.length ? s.who.map((w) => (w.note ? `${w.name} (${w.note})` : w.name)).join(', ') : 'Nobody yet'}</span>
+          <span className="col-span-2 min-w-0 text-zinc-300 sm:col-span-1">{s.who.length ? s.who.map((w) => (w.note ? `${w.name} (${w.note})` : w.name)).join(', ') : s.filled ? people(s.filled) : 'Nobody yet'}</span>
           {s.waiting_count > 0 && (
             <span className="col-span-2 text-[13px] text-zinc-400 sm:col-start-3 sm:text-[12.5px]" data-waiting>
               Waiting list: {s.waiting.length ? s.waiting.map((n, i) => `${i + 1} ${n}`).join(', ') : people(s.waiting_count)} · moves up on its own
@@ -653,13 +658,20 @@ export const VoteBars: React.FC<{ counts: GatherCount[]; total: number; lead: st
   </ul>
 );
 
+/** Who left in a round. 2+ in one round only happens on a tie for last (vote-ties-and-members, m9). */
+const outLine = (out: string[]): string => {
+  if (out.length < 2) return `${out[0] ?? ''} drops out`;
+  const names = `${out.slice(0, -1).join(', ')} and ${out[out.length - 1]}`;
+  return `${names} tied for last, so ${out.length === 2 ? 'both' : 'all'} drop out`;
+};
+
 /** "How it was counted": each round in plain words. */
 const Rounds: React.FC<{ rounds: GatherRound[] }> = ({ rounds }) =>
   rounds.length > 1 ? (
     <ol className="list-decimal pl-5 text-[13px] leading-[19px] text-zinc-400 marker:text-zinc-500 sm:text-[12.5px]" aria-label="How it was counted" data-rounds>
       {rounds.map((r, i) => (
         <li key={i}>
-          Round {i + 1}: {r.counts.map((c) => `${c.name} ${c.votes}`).join(' · ')}.{r.out.length ? ` ${r.out.join(' and ')} ${r.out.length === 1 ? 'drops' : 'drop'} out; ${r.out.length === 1 ? 'its votes move' : 'their votes move'} to each voter's next choice.` : ''}
+          Round {i + 1}: {r.counts.map((c) => `${c.name} ${c.votes}`).join(' · ')}.{r.out.length ? ` ${outLine(r.out)}; ${r.out.length === 1 ? 'its votes move' : 'their votes move'} to each voter's next choice.` : ''}
           {r.exhausted ? ` ${num(r.exhausted)} ${r.exhausted === 1 ? 'ballot had' : 'ballots had'} no choice left.` : ''}
         </li>
       ))}
@@ -1159,7 +1171,7 @@ const RsvpRows: React.FC<{ g: GatherInfo; nudges: number }> = ({ g, nudges }) =>
       <ul className="flex flex-col gap-2">
         {r.food && (
           <Row icon={<Utensils size={15} aria-hidden="true" />}>
-            Food needs: <strong className="font-semibold text-zinc-50">{r.food}</strong>
+            Food needs (per member): <strong className="font-semibold text-zinc-50">{r.food}</strong>
           </Row>
         )}
         {r.paid && <PaidSummary paid={r.paid} />}
@@ -1210,14 +1222,8 @@ const SignupRows: React.FC<{ g: GatherInfo }> = ({ g }) => {
   );
 };
 
-const leaders = (counts: GatherCount[]) => {
-  const top = Math.max(0, ...counts.map((c) => c.votes));
-  return top > 0 ? counts.filter((c) => c.votes === top).map((c) => c.name) : [];
-};
-
 const VoteRows: React.FC<{ g: GatherInfo }> = ({ g }) => {
   const v = g.vote!;
-  const total = v.counts.reduce((n, c) => n + c.votes, 0);
   if (g.phase === 'open')
     return (
       <>
@@ -1229,28 +1235,29 @@ const VoteRows: React.FC<{ g: GatherInfo }> = ({ g }) => {
             </strong>{' '}
             {v.members !== null ? 'members voted' : 'voted so far'}
           </Row>
+          {/* m10: with a members list only they can vote (the server refuses anyone else) */}
+          {v.members === null && <Row icon={<Globe size={15} aria-hidden="true" />}>Anyone with the link can vote.</Row>}
           {v.members !== null && v.members > 0 && (
             <li className="list-none">
               <Bar value={v.voted / v.members} label={`${num(v.voted)} of ${num(v.members)} voted`} />
             </li>
           )}
         </ul>
-        <div className="flex flex-col gap-2">
-          <div className="text-[13px] font-semibold text-zinc-200 sm:text-2xs">Live count{v.kind === 'ranked' ? ' · 1st choices' : ''}</div>
-          <VoteBars counts={v.counts} total={total} lead={leaders(v.counts)} />
-        </div>
+        {/* secret-ballot-unlinkable: no count while voting is open, for the host either (two looks around one
+            vote would show that person's pick); the totals come at the close. */}
         <ul className="flex flex-col gap-2">
           {v.kind === 'ranked' && (
             <Row icon={<ListOrdered size={15} aria-hidden="true" />}>
               Ranked: if no place has more than half, the last one drops out and its votes move to each voter's next choice. Final count at close.
             </Row>
           )}
-          <Row icon={<EyeOff size={15} aria-hidden="true" />}>You see who voted, never what they picked.{g.show_names ? ' Members see the live count after they vote.' : ''}</Row>
+          <Row icon={<EyeOff size={15} aria-hidden="true" />}>You see who voted, never what they picked. Totals show when voting closes.</Row>
           {g.closes_at && <Row icon={<Clock size={15} aria-hidden="true" />}>Closes {g.closes_at}.</Row>}
           <KeptRow g={g} />
         </ul>
       </>
     );
+  const total = v.counts.reduce((n, c) => n + c.votes, 0);
   if (g.phase === 'tie') {
     const tied = v.tied.map(({ name, votes }) => ({ name, votes }));
     return (
@@ -1328,7 +1335,7 @@ const RsvpResult: React.FC<{ g: GatherInfo }> = ({ g }) => {
         </li>
         {r.food && (
           <Row icon={<Utensils size={15} aria-hidden="true" />}>
-            Tell {g.place ?? 'the place'}: <strong className="font-semibold text-zinc-50">{r.food}</strong>
+            Tell {g.place ?? 'the place'} (per member): <strong className="font-semibold text-zinc-50">{r.food}</strong>
           </Row>
         )}
         {r.paid && <PaidSummary paid={r.paid} bar={false} />}
@@ -1369,13 +1376,13 @@ const RsvpResult: React.FC<{ g: GatherInfo }> = ({ g }) => {
 
 /** "Every slot is full except Washing-up crew (2 of 3). Leo stayed on the Desserts waiting list." */
 export function signupSummary(g: GatherInfo): string {
-  const open = g.slots.filter((s) => s.who.length < s.cap);
+  const open = g.slots.filter((s) => s.filled < s.cap);
   const head =
     open.length === 0
       ? 'Every slot is full.'
       : open.length === g.slots.length
         ? `No slot is full yet.`
-        : `Every slot is full except ${open.map((s) => `${s.name} (${s.who.length} of ${s.cap})`).join(', ')}.`;
+        : `Every slot is full except ${open.map((s) => `${s.name} (${s.filled} of ${s.cap})`).join(', ')}.`;
   const waiting = g.slots.filter((s) => s.waiting_count).map((s) => (s.waiting.length ? `${list(s.waiting)} stayed on the ${s.name} waiting list.` : `${people(s.waiting_count)} stayed on the ${s.name} waiting list.`));
   return [head, ...waiting].join(' ');
 }
@@ -1403,9 +1410,9 @@ const SignupResult: React.FC<{ g: GatherInfo }> = ({ g }) => (
           {g.slots.map((s) => (
             <tr key={s.id} className="[&:last-child>td]:border-b-0">
               <td className={`${TD} font-semibold text-zinc-100`}>{s.name}</td>
-              <td className={TD}>{s.who.length ? s.who.map((w) => (w.note ? `${w.name} (${w.note})` : w.name)).join(', ') : <span className="text-zinc-500">nobody</span>}</td>
+              <td className={TD}>{s.who.length ? s.who.map((w) => (w.note ? `${w.name} (${w.note})` : w.name)).join(', ') : s.filled ? people(s.filled) : <span className="text-zinc-500">nobody</span>}</td>
               <td className={`${TD} whitespace-nowrap tabular-nums`}>
-                {s.who.length} of {s.cap}
+                {s.filled} of {s.cap}
               </td>
             </tr>
           ))}
@@ -1569,9 +1576,9 @@ const GatherActions: React.FC<{
       return (
         <div className={GRID}>
           {g.vote!.winner ? (
-            <button type="button" onClick={() => ask(`Make the dinner RSVP for ${g.vote!.winner}.`)} className={`${PRIMARY} ${FULL}`} data-action="make-rsvp">
+            <button type="button" onClick={() => ask(`Make the RSVP for ${g.vote!.winner}.`)} className={`${PRIMARY} ${FULL}`} data-action="make-rsvp">
               <CalendarCheck size={14} aria-hidden="true" />
-              Make the dinner RSVP
+              Make the RSVP
             </button>
           ) : null}
           <CopyButton text={resultLine(g)} label="Share the result" done="Result copied" icon={<Share2 size={14} aria-hidden="true" />} action="share-result" />
@@ -1650,11 +1657,65 @@ const GatherActions: React.FC<{
 };
 
 // ---------------------------------------------------------------------------------------------------
+// The host's "Show names to guests" switch (rsvp-names-card-switch; copy-check.md 5 and 5b). RSVP and sign-up
+// only, until the pocket ends. No confirm either way: turning names on never outs anyone (#1324 keeps earlier
+// answers unnamed), turning them off only hides more.
+
+/** The helper line under the switch, per face and state (copy-check.md 5b, and 5 when names_hidden > 0). */
+export function namesHelper(face: GatherFace, on: boolean, hidden: number): string {
+  const rsvp = face === 'rsvp';
+  if (!on) return rsvp ? 'Guests see the totals, not who answered.' : 'Guests see how full each slot is, not who signed up.';
+  if (hidden <= 0) return rsvp ? "Guests see who's coming and who isn't." : "Guests see who's in each slot.";
+  const did = rsvp ? 'answered' : 'signed up';
+  return hidden === 1
+    ? `1 person ${did} before you turned names on. Guests won't see their name until they choose to.`
+    : `${num(hidden)} people ${did} before you turned names on. Guests won't see their names until they choose to.`;
+}
+
+export const NamesSwitch: React.FC<{ g: GatherInfo; busy: boolean; onFlip: () => void }> = ({ g, busy, onFlip }) => {
+  const on = g.show_names;
+  const id = `names-${g.face}`;
+  return (
+    <div className="rounded-2xl border border-hairline-strong bg-surface-rail/40 px-3.5" data-names-switch={on ? 'on' : 'off'}>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-labelledby={`${id}-label`}
+        aria-describedby={`${id}-help`}
+        aria-busy={busy || undefined}
+        onClick={() => !busy && onFlip()}
+        className={`-mx-3.5 flex min-h-[44px] w-[calc(100%+1.75rem)] items-center gap-3 rounded-2xl px-3.5 pt-2.5 text-left kw-focus ${busy ? 'cursor-progress' : ''}`}
+      >
+        <Users size={15} className="shrink-0 text-sky-300" aria-hidden="true" />
+        <span id={`${id}-label`} className="min-w-0 flex-1 text-[15px] font-semibold text-zinc-100 sm:text-meta">
+          Show names to guests
+        </span>
+        <span className={`relative block h-5 w-9 shrink-0 rounded-full transition-colors motion-reduce:transition-none ${on ? 'bg-sky-600' : 'bg-zinc-700'} ${busy ? 'opacity-60' : ''}`} aria-hidden="true">
+          <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform duration-150 motion-reduce:transition-none ${on ? 'translate-x-4' : ''}`} />
+        </span>
+        {busy && <span className="sr-only">(saving)</span>}
+      </button>
+      <p id={`${id}-help`} className="pb-2.5 pl-[27px] pt-0.5 text-[13px] leading-[1.45] text-zinc-400 sm:text-2xs" data-names-help>
+        {namesHelper(g.face, on, g.names_hidden)}
+      </p>
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------------------------------
 // The card
 
 export const GatherCard: React.FC<{ block: PocketBlock; ask: (t: string) => void }> = ({ block, ask }) => {
   const [paid, setPaid] = useState<PaidOverrides>({});
-  const g = useMemo(() => withPaid(block.gather!, paid), [block.gather, paid]);
+  // The names switch's own value until the next view arrives: the optimistic flip, then what set_show_names returned.
+  const [names, setNames] = useState<{ on: boolean; hidden: number } | null>(null);
+  const [namesBusy, setNamesBusy] = useState(false);
+  useEffect(() => setNames(null), [block.gather]);
+  const g = useMemo(() => {
+    const withTicks = withPaid(block.gather!, paid);
+    return names ? { ...withTicks, show_names: names.on, names_hidden: names.hidden } : withTicks;
+  }, [block.gather, paid, names]);
   const [panel, setPanel] = useState<Panel>(null);
   const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1684,8 +1745,30 @@ export const GatherCard: React.FC<{ block: PocketBlock; ask: (t: string) => void
     setConfirm(null);
     focusAfter(() => opener.current?.querySelector<HTMLButtonElement>(`[data-action="${k}"]`));
   };
+  const flipNames = async () => {
+    const was = { on: g.show_names, hidden: g.names_hidden };
+    const on = !was.on;
+    setNames({ on, hidden: on ? was.hidden : 0 });
+    setNamesBusy(true);
+    setDone(null);
+    try {
+      const view = await pocketApi.setShowNames(block.code, on);
+      // The action answers { host_view, ... } (as santa and the wall read it); a bare view also works.
+      const v = isObj(view) ? (isObj(view.host_view) ? view.host_view : view) : {};
+      setNames({ on: typeof v.show_names === 'boolean' ? v.show_names : on, hidden: isCount(v.names_hidden) ? v.names_hidden : on ? was.hidden : 0 });
+    } catch (e) {
+      setNames(was);
+      setDone({ kind: 'error', text: `Couldn't do that: ${e instanceof PocketApiError ? e.message : 'something went wrong.'} Try again.`, final: false });
+    } finally {
+      setNamesBusy(false);
+    }
+  };
   const open = g.phase === 'open';
   const stopped = done?.kind === 'ok' && done.final;
+  // A closed RSVP or sign-up block is always state "ended" (Pocket.tsx validates phase closed with it), so the
+  // pocket itself has ended only when the box read says so (`ended`, withRead) or the host pressed Stop here.
+  const pocketEnded = !!block.ended || (open && block.state !== 'live');
+  const namesSwitch = g.face !== 'vote' && (open || g.phase === 'closed') && !pocketEnded && !stopped;
   const showsPanel = open && !stopped ? panel : null;
   // State 2 and 3 swap the join box for their panel; state 6 has no join box (the link is already out).
   const joinFull = g.face === 'rsvp' || g.join?.mode !== 'anywhere';
@@ -1722,6 +1805,7 @@ export const GatherCard: React.FC<{ block: PocketBlock; ask: (t: string) => void
         {g.face === 'rsvp' && (results ? <RsvpResult g={g} /> : <RsvpRows g={g} nudges={g.nudges.length} />)}
         {g.face === 'signup' && (results ? <SignupResult g={g} /> : <SignupRows g={g} />)}
         {g.face === 'vote' && <VoteRows g={g} />}
+        {namesSwitch && <NamesSwitch g={g} busy={namesBusy} onFlip={() => void flipNames()} />}
         {showsPanel === 'people' && <PeoplePaidPanel block={block} g={g} setPaid={setPaid} />}
         {showsPanel === 'nudges' && <NudgesPanel block={block} g={g} />}
         {join}

@@ -482,6 +482,20 @@ export const SANTA_FIXTURES = {
     ...collecting,
     join: { mode: 'wifi', anywhere_kind: null, anywhere_url: null, wifi_url: SANTA_WIFI },
   }),
+  // A default Mac box: it answers only 127.0.0.1, and Santa never takes a quick link (santa-join-on-local-box).
+  localBox: santaFixture('Your Secret Santa is set up. Phones need an address that stays before anyone can join; the card has the steps.', 'live', {
+    ...collecting,
+    joined: 0,
+    waiting_for: [],
+    people: [],
+    can_draw: false,
+    join: { mode: 'none', anywhere_kind: null, anywhere_url: null, wifi_url: null, wifi_note: 'this_computer_only' },
+  }),
+  // The same box with Funnel on: From anywhere works, Same Wi-Fi still can't.
+  localBoxFunnel: santaFixture("Your Secret Santa is open. Send the invite to the family chat; I'll draw names when everyone's in.", 'live', {
+    ...collecting,
+    join: { mode: 'anywhere', anywhere_kind: 'funnel', anywhere_url: SANTA_FUNNEL, wifi_url: null, wifi_note: 'this_computer_only' },
+  }),
   drawn: santaFixture("Names are drawn. Everyone sees only their own match; here's how it's going.", 'live', {
     phase: 'drawn',
     people: drawnPeople,
@@ -535,6 +549,65 @@ export const SANTA_FIXTURES = {
 } satisfies Record<string, Fixture>;
 /** What host/reset-pin answers for the shots and tests: a one-time code and its expiry (24 h). */
 export const SANTA_RESET_CODE = { code: 'K7QX', expires_at: '2026-12-08T21:41:00+01:00' };
+
+// santa-card-live: Mira's office Santa (ux-pass-santa, 6 people, Anna and Ben kept apart) as the box's own read
+// (GET /api/pockets/:code, santa.rs host_view), so the card can be tested and shot going 0 of 6 -> 6 of 6 -> drawn.
+// Names and creatures are made up; the gift day is far off so "drawn" never turns into Reveal day in a test.
+const OFFICE = [['o1', 'Finn', 'antenna'], ['o2', 'Anna', 'beret'], ['o3', 'Ben', 'goggles'], ['o4', 'Cleo', 'horns'], ['o5', 'Dev', 'ears'], ['o6', 'Esme', 'bulb']] as const;
+export function santaHostView(joined: number, phase: 'collecting' | 'drawn' | 'revealed' = 'collecting', over: Record<string, unknown> = {}) {
+  const after = phase !== 'collecting';
+  const people = OFFICE.slice(0, joined).map(([id, name, avatar]) => ({ id, name, avatar, looked: after && id !== 'o5', gift_ready: after && id === 'o1' }));
+  return {
+    phase,
+    gift_on: '2099-12-18',
+    budget: '£20',
+    host_name: 'Finn',
+    draw_at: null,
+    reveal: phase === 'revealed' ? 'shown' : 'scheduled',
+    reveal_at: '2099-12-18T19:00:00Z',
+    joined,
+    expected: 6,
+    people,
+    waiting_for: OFFICE.slice(joined).map(([, name]) => name),
+    keep_apart: [['Anna', 'Ben']],
+    late_allowed: [],
+    drawn_at: after ? '2099-12-01T18:00:00Z' : null,
+    revealed_at: phase === 'revealed' ? '2099-12-18T19:00:00Z' : null,
+    draw: { can_draw: phase === 'collecting' && joined >= 3, blocked: joined < 3 ? { code: 'too_few', message: 'A draw needs at least 3 people.' } : null, overdue: false },
+    needs_you: false,
+    counts: { joined, looked: after ? joined - 1 : 0, gifts_ready: after ? 1 : 0, questions_asked: 0, questions_answered: 0 },
+    ...over,
+  };
+}
+export const SANTA_LIVE_JOIN = {
+  mode: 'anywhere',
+  anywhere_url: 'https://finn-mac.tail4b2e.ts.net/p/of6sn7',
+  anywhere_kind: 'funnel',
+  wifi_url: 'http://192.168.1.20:7480/p/of6sn7',
+  wifi_note: null,
+  quick_tunnel: false,
+  tunnel: { state: 'off', url: null, note: null },
+};
+export const santaRead = (hv: Record<string, unknown>, pocket: Record<string, unknown> = {}) => ({
+  pocket: { code: 'of6sn7', kit: 'santa', title: 'Office Secret Santa', state: 'open', ended_at: null, expires_at: '2099-12-25T00:00:00Z', players: hv.joined, ...pocket },
+  summary: null,
+  removed: 0,
+  host_view: hv,
+  join: SANTA_LIVE_JOIN,
+});
+/** The chat's block for the office Santa, as santa_create hands it over: the raw host view, nobody in yet. */
+export const SANTA_LIVE_BLOCK = {
+  ...pocketBase,
+  id: 'b-santa-live',
+  provenance: { kind: 'kwant_data', ref: 'pocket:of6sn7' },
+  code: 'of6sn7',
+  kit: 'santa',
+  name: 'Office Secret Santa',
+  when: '£20 each · gifts on Fri, Dec 18 · reveal at 7 PM',
+  state: 'live',
+  budget: { calls: 2, usd: 0.01 },
+  santa: santaHostView(0),
+};
 
 // Pocket apps (pa10b/design.md): Riverside Runners, host Oleks, 22 members, euros. Names, places and creatures are
 // made up. One engine, three faces: RSVP, Sign-up and Vote, states 1-9 plus People, Nudges and the closed results.
@@ -728,6 +801,9 @@ export const GATHER_FIXTURES = {
   }),
   rsvpResult: gatherFixture('Your dinner RSVP is closed. 19 are coming; the list for The Old Mill is ready to copy.', 'Dinner RSVP', 'ended', rsvpClosed),
   signupResult: gatherFixture('Your potluck sign-up is closed. Every slot is full except Washing-up crew.', 'Potluck sign-up', 'ended', signupClosed),
+  // rsvp-names-card-switch: the host's "Show names to guests" switch, off and on with 2 still unnamed.
+  rsvpNamesOff: gatherFixture('Your dinner RSVP is open. Guests see the totals only.', 'Dinner RSVP', 'live', { ...rsvpOpen, show_names: false, names_hidden: 0 }),
+  rsvpNamesHidden: gatherFixture('Names are on. 2 people who answered earlier stay unnamed until they choose.', 'Dinner RSVP', 'live', { ...rsvpOpen, show_names: true, names_hidden: 2, names_on_at: at(9, '10:00') }),
 } satisfies Record<string, Fixture>;
 
 // Front desk (pa13): Marta's sea-view flat in Piran, answered by Bell. Guests, words, times and costs are made up,
@@ -758,6 +834,7 @@ const DESK_GUESTS = [
   deskGuest('g-emma', 'Emma', 'beret', {
     waiting: true,
     handoff_reason: 'Emma asks to check out at 1 PM',
+    ask: 'request',
     last: { from: 'guest', text: 'Could we check out at 1 instead of 10 on Sunday? Our ferry is at 3.', at: deskAt(14, 14) },
     unread: 1,
     msgs: 6,
@@ -793,9 +870,9 @@ const deskFixture = (reply: string, state: 'writing' | 'live' | 'ended', desk: R
     desk: { ...deskBase, ...desk },
   });
 const deskCapGuests = [
-  deskGuest('g-ana', 'Ana', 'spikes', { waiting: true, handoff_reason: 'Daily limit reached', last: { from: 'guest', text: 'Is there a hair dryer somewhere?', at: deskAt(21, 12) }, unread: 1, msgs: 5 }),
-  deskGuest('g-emma', 'Emma', 'beret', { waiting: true, handoff_reason: 'Daily limit reached', last: { from: 'guest', text: 'What time does the bakery downstairs open?', at: deskAt(20, 48) }, unread: 1, msgs: 9 }),
-  deskGuest('g-ben', 'Ben', 'horns', { waiting: true, handoff_reason: 'Daily limit reached', last: { from: 'guest', text: 'Can we leave the bags here after check-out?', at: deskAt(20, 3) }, unread: 2, msgs: 7 }),
+  deskGuest('g-ana', 'Ana', 'spikes', { waiting: true, handoff_reason: 'Daily limit reached', ask: 'daily_cap', last: { from: 'guest', text: 'Is there a hair dryer somewhere?', at: deskAt(21, 12) }, unread: 1, msgs: 5 }),
+  deskGuest('g-emma', 'Emma', 'beret', { waiting: true, handoff_reason: 'Daily limit reached', ask: 'daily_cap', last: { from: 'guest', text: 'What time does the bakery downstairs open?', at: deskAt(20, 48) }, unread: 1, msgs: 9 }),
+  deskGuest('g-ben', 'Ben', 'horns', { waiting: true, handoff_reason: 'Daily limit reached', ask: 'daily_cap', last: { from: 'guest', text: 'Can we leave the bags here after check-out?', at: deskAt(20, 3) }, unread: 2, msgs: 7 }),
   deskGuest('g-tom', 'Tom', 'visor', { last: { from: 'bot', text: 'The nearest pharmacy is on Tartinijev trg, open till 8 PM.', at: deskAt(19, 2) }, msgs: 12 }),
 ];
 export const DESK_FIXTURES = {
@@ -859,6 +936,7 @@ export const DESK_WAITING = {
     {
       kind: 'pocket_desk',
       id: 'desk:seaview:g-emma',
+      ask: 'request',
       pocket_code: 'seaview',
       pocket_title: 'Sea-view flat',
       guest_id: 'g-emma',
@@ -866,6 +944,32 @@ export const DESK_WAITING = {
       text: 'Emma asks to check out at 1 PM',
       quote: 'Could we check out at 1 instead of 10 on Sunday? Our ferry is at 3.',
       asked_at: deskAt(14, 14),
+      kwant_id: 'kw-never-shown-01',
+      kwant_name: 'Bell',
+      channel_id: null,
+      direct_kwant_id: 'kw-never-shown-01',
+      thread_id: 't-desk',
+    },
+  ],
+};
+
+/** desk-cap-row: Yuki's row once Bell hit the daily limit (Juno's #1300 row JSON: ask "daily_cap", waiting n). */
+export const DESK_CAP_WAITING = {
+  follow_up_hours: 24,
+  items: [
+    {
+      kind: 'pocket_desk',
+      id: 'desk:seaview:g-yuki',
+      ask: 'daily_cap',
+      waiting: 13,
+      mode: 'guide',
+      pocket_code: 'seaview',
+      pocket_title: 'Sea-view flat',
+      guest_id: 'g-yuki',
+      guest_name: 'Yuki',
+      text: 'Daily limit reached',
+      quote: 'Is there a hair dryer somewhere? And what time is quiet time?',
+      asked_at: deskAt(21, 40),
       kwant_id: 'kw-never-shown-01',
       kwant_name: 'Bell',
       channel_id: null,
@@ -978,6 +1082,13 @@ export const BOOKING_FIXTURES = {
     guests: [BK_BEN, ...BK_GUESTS],
     counts: { guests: 6, waiting: 1, replies_today: 19, daily_cap: 50, messages_today: 27 },
   }),
+  /** desk-needs-you-buttons: the same odd request on a server that lists `book` (pa13c): "Book a time for Ben" shows. */
+  oddBook: bookingFixture('Ben asks for Tuesday at 6 PM, a time you haven’t listed. It waits for you.', 'live', {
+    slots: bkSlots(BK_REQUESTED),
+    guests: [BK_BEN, ...BK_GUESTS],
+    counts: { guests: 6, waiting: 1, replies_today: 19, daily_cap: 50, messages_today: 27 },
+    actions: ['reply', 'resolve', 'set_cap', 'confirm', 'decline', 'set_slots', 'book'],
+  }),
   cap: bookingFixture('Bell wrote 50 replies today, its limit. Booking still works.', 'live', {
     slots: bkSlots(BK_REQUESTED),
     counts: { guests: 5, waiting: 0, replies_today: 50, daily_cap: 50, messages_today: 71 },
@@ -988,7 +1099,7 @@ export const BOOKING_FIXTURES = {
     ended: { at: '2026-12-01', deletes_on: '2026-12-09', days: 6, bot_replies: 37, host_replies: 4, messages: 52 },
   }),
 } satisfies Record<string, Fixture>;
-export const BOOKING_OPEN: Partial<Record<keyof typeof BOOKING_FIXTURES, string>> = { odd: 'g-ben' };
+export const BOOKING_OPEN: Partial<Record<keyof typeof BOOKING_FIXTURES, string>> = { odd: 'g-ben', oddBook: 'g-ben' };
 export const BOOKING_CONVERSATIONS: Record<string, unknown> = {
   'g-ben': {
     api: 1,

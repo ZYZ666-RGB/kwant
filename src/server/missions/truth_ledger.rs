@@ -682,7 +682,7 @@ fn all_tools() -> Vec<Value> {
         json!({
             "name": "fact_propose",
             "description": "Save a fact with more structure than a note. scope `bot` saves it as one of your notes (like memory_add); \
-                `team` or `space` proposes it to your team or the whole space, and the person accepts it before anyone sees it. \
+                `team` or `space` proposes it to your team or the whole space: the person is told, and other bots use it once the person confirms. \
                 Give a short `subject` (\"server RAM\") so a later fact on the same subject is caught as a conflict. \
                 `based_on` is a fact id this one follows from; `check_id` is a passing check on one of your tasks that proves it.",
             "inputSchema": {
@@ -731,7 +731,19 @@ fn all_tools() -> Vec<Value> {
     ]
 }
 
-/// A fact the bot may see: its own notes, and its teams' and space's facts.
+/// Whether `kwant` may read `f` (already in its space): its own notes, and its teams' and space's
+/// facts. A team or space fact still `proposed` stays with the bot that proposed it until the
+/// person confirms it, so no other bot quotes what the person hasn't seen yet.
+fn bot_may_see(kwant: &Kwant, teams: &[String], f: &Fact) -> bool {
+    let in_scope = match f.scope.as_str() {
+        "bot" => return f.scope_id == kwant.id,
+        "space" => true,
+        _ => teams.contains(&f.scope_id),
+    };
+    in_scope && (f.status != "proposed" || f.author_kwant_id.as_deref() == Some(kwant.id.as_str()))
+}
+
+/// A fact the bot may see ([`bot_may_see`]).
 async fn visible_fact(state: &AppState, kwant: &Kwant, id: &str) -> Option<Fact> {
     let id = id.trim();
     let fact = match state.db.get_fact(&kwant.space_id, id).await.ok().flatten() {
@@ -739,11 +751,8 @@ async fn visible_fact(state: &AppState, kwant: &Kwant, id: &str) -> Option<Fact>
         // A note id from the memory block
         None => state.db.bot_memory_facts(&kwant.id).await.ok()?.into_iter().find(|f| f.memory_id.as_deref() == Some(id))?,
     };
-    match fact.scope.as_str() {
-        "bot" => (fact.scope_id == kwant.id).then_some(fact),
-        "space" => Some(fact),
-        _ => state.db.teams_of_kwant(&kwant.id).await.ok()?.contains(&fact.scope_id).then_some(fact),
-    }
+    let teams = if fact.scope == "team" { state.db.teams_of_kwant(&kwant.id).await.ok()? } else { Vec::new() };
+    bot_may_see(kwant, &teams, &fact).then_some(fact)
 }
 
 fn fact_line(f: &Fact) -> String {
@@ -797,11 +806,7 @@ pub async fn call(state: &AppState, scope: &SelfScope, name: &str, args: &Value)
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|f| crate::db::truth_ledger::live(&f.status) && !expired(f))
-                .filter(|f| match f.scope.as_str() {
-                    "bot" => f.scope_id == kwant.id,
-                    "space" => true,
-                    _ => teams.contains(&f.scope_id),
-                })
+                .filter(|f| bot_may_see(&kwant, &teams, f))
                 .take(20)
                 .collect();
             if hits.is_empty() {
@@ -849,6 +854,36 @@ pub async fn call(state: &AppState, scope: &SelfScope, name: &str, args: &Value)
             }
         }
         _ => (format!("Unknown tool {name}."), true),
+    }
+}
+
+/// What a bot is told after proposing a team or space fact: the person is shown it (the
+/// `fact_proposed` notice) and other bots don't read it until the person confirms it.
+// Once the Inbox row for proposed facts ships, "has been told" becomes "will see it in the Inbox".
+const PROPOSED_REPLY: &str =
+    "The person has been told; other bots use it once the person confirms. Until then only you see it.";
+
+/// Tells the person a bot proposed a team or space fact (`fact_proposed`, shaped like
+/// `fact_disputed`): the statement is the body, masked for keys and clipped at a word.
+async fn announce_proposed(state: &AppState, kwant: &Kwant, fact: &Fact) {
+    crate::server::continuity::notify(state, proposed_notice(kwant, fact)).await;
+}
+
+fn proposed_notice(kwant: &Kwant, fact: &Fact) -> crate::server::continuity::Notification {
+    let body = super::autofix::redact(&fact.statement);
+    crate::server::continuity::Notification {
+        kind: "fact_proposed",
+        kwant_id: kwant.id.clone(),
+        kwant_name: kwant.name.clone(),
+        channel_id: None,
+        title: if fact.scope == "team" {
+            format!("{}: wants your team to know", kwant.name)
+        } else {
+            format!("{}: wants everyone to know", kwant.name)
+        },
+        body: crate::server::questions::clip_at_word(&body, crate::server::push::PUSH_BODY_CHARS),
+        thread_id: None,
+        card_id: None,
     }
 }
 
@@ -937,6 +972,9 @@ async fn propose(state: &AppState, scope: &SelfScope, kwant: &Kwant, args: &Valu
         let _ = state.db.add_fact_evidence(&fact.id, None, Some(&c.id), None, &kwant.id).await;
     }
     fact_changed(state, &fact);
+    if fact.scope != "bot" {
+        announce_proposed(state, kwant, &fact).await;
+    }
     let mut opened = scan_bot(state, kwant).await;
     if fact.scope != "bot" {
         opened.extend(scan_shared(state, &kwant.space_id).await);
@@ -945,7 +983,7 @@ async fn propose(state: &AppState, scope: &SelfScope, kwant: &Kwant, args: &Valu
         let note = fact.memory_id.clone().unwrap_or_default();
         format!("Saved as note [{note}] (fact {}).", fact.id)
     } else {
-        format!("Proposed {} to the person for your {}; nobody sees it until they accept it.", fact.id, fact.scope)
+        format!("Proposed {} for your {}. {}", fact.id, fact.scope, PROPOSED_REPLY)
     };
     reply.push_str(&dispute_reply(state, &opened).await);
     (reply, false)

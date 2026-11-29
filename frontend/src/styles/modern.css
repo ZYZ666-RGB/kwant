@@ -2,6 +2,42 @@
 @tailwind components;
 @tailwind utilities;
 
+/* bubble-not-alert: a bot reply is text on the page. Identity = avatar + the creature thread (--kw-thread, set
+   inline from replyThread.ts). Filled, outlined hue boxes are for status only. */
+.kw-reply-plain {
+  position: relative;
+  padding-left: 1.5rem;                 /* phone: room for the thread under the 20 px name-line avatar */
+}
+.kw-reply-plain::before {
+  content: '';
+  position: absolute;
+  left: 9px;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--kw-thread, var(--kw-hairline-strong));
+  opacity: 0.5;
+  pointer-events: none;
+  transition: opacity 150ms var(--kw-ease);
+}
+:is(.group\/msg, [data-live-row]):is(:hover, :focus-within) .kw-reply-plain::before { opacity: 0.9; }
+/* The working scene has no gutter avatar (its bot is in the stage tile), so it has no thread: a thread always hangs from a creature. */
+.kw-reply-plain[data-reply-scene]::before { content: none; }
+@media (min-width: 640px) {
+  .kw-reply-plain { padding-left: 0; min-height: 36px; }
+  .kw-reply-plain::before { left: -33px; top: 10px; }  /* centred under the 36 px avatar, 4 px below it */
+}
+@media (prefers-reduced-motion: reduce) {
+  .kw-reply-plain::before { transition: none; }
+}
+.kw-reply-plain :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote) { max-width: 42rem; }
+/* The working scene loses its card: its rows line up with the reply text. The stage tile keeps its own frame. */
+.kw-reply-plain .kw-wa,
+.kw-reply-plain .kw-wa-lead,
+.kw-reply-plain .kw-wa-words { padding-left: 0; padding-right: 0; }
+.kw-reply-plain .kw-wa-card[data-phone] .kw-wa { padding-left: 0; padding-right: 0; }  /* 0,4,0 beats stream.css 0,3,0; keeps 12 px top, 4 px bottom */
+
 /* Design tokens (UI refresh, 0.6.9). Surfaces get lighter as they rise; hairlines are white at low
    alpha so they work on every surface. Tailwind names for these: bg-surface-*, border-hairline,
    text-ok / warn / bad / info / muted, bg-accent-gradient, shadow-card / raised / glow. */
@@ -76,9 +112,10 @@
 }
 
 /* Working kwant avatars: transform and opacity only, so it stays on the compositor. */
+/* Living avatars: the working bob moves the body one whole cell in two frames (was a 0.9 px glide). */
 @keyframes kw-avatar-bob {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-0.9px); }
+  0% { transform: translateY(0); }
+  50% { transform: translateY(-1px); }
 }
 
 @keyframes kw-avatar-ring {
@@ -89,7 +126,7 @@
 .kw-avatar-working .kw-avatar-body {
   transform-box: fill-box;
   transform-origin: center bottom;
-  animation: kw-avatar-bob 0.9s ease-in-out infinite;
+  animation: kw-avatar-bob 0.9s steps(1, end) infinite;
 }
 
 .kw-avatar-ring {
@@ -139,7 +176,8 @@
    engine has scroll anchoring: a row drawn above the screen grows from the estimate, and without anchoring (WebKit:
    the Mac app, Safari) the rows on screen would jump by the difference while scrolling up. */
 @supports (overflow-anchor: auto) {
-  .kw-row-lazy:not(:hover):not(:focus-within):not(.kw-flash):not(.kw-flash-quote) {
+  /* chat-scroll-holds-place: not in WebKit even with anchoring (`kw-no-lazy`, see lazyRowsHold). */
+  :not(.kw-no-lazy) > .kw-row-lazy:not(:hover):not(:focus-within):not(.kw-flash):not(.kw-flash-quote) {
     content-visibility: auto;
     contain-intrinsic-size: auto 160px;
   }
@@ -177,9 +215,10 @@
    in on them. Only on touch screens below 768px, so desktop and narrow mouse windows keep the
    compact look. Toggle switches, checkboxes and links inside text keep their size; anything else
    that must stay small can opt out with data-compact. */
-/* 19f: a phone reply's smart-result row (Show as text, Copy data, From this reply) sits under the ghost icons.
-   It hides when no block put anything in it, and "From this reply" is quiet text there, not a chip that looks
-   like a button it isn't. Desktop keeps evidenceClass as is. */
+/* 19f: a phone reply's smart-result row (Show as text, Copy data, From task checks) sits under the ghost icons.
+   It hides when no block put anything in it. The source line ("From task checks", "From attachment ...") is quiet
+   caption text at every width (evidenceClass), so phone and desktop match and it never looks like a button it
+   isn't; a block whose data came from the reply itself has no source line. */
 [data-smart-row]:has(> [data-smart-actions]:empty) {
   display: none;
 }
@@ -188,17 +227,6 @@
 body:not(:has([data-main-pane])) [data-skip-link] {
   display: none;
 }
-@media (max-width: 767px) and (pointer: coarse) {
-  [data-smart-row] [data-evidence] {
-    border-color: transparent;
-    background: transparent;
-    padding-inline: 4px;
-    min-height: 28px; /* when it wraps under Copy data it reads as a caption line, not a 36 px chip row */
-    font-weight: 400;
-    color: theme('colors.zinc.400'); /* zinc-400 */
-  }
-}
-
 @media (max-width: 767px) and (pointer: coarse) {
   :is(button, [role='button'], [role='tab'], [role='menuitem'], [role='option'], select, summary):not([role='switch'], [data-compact], .prose *) {
     min-height: 44px;
@@ -585,6 +613,38 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
   .kw-new-tag { transition: none; }
 }
 
+/* space-icons-2 (Mira): the holo sticker above, cut down to a 2 px foil ring. Only the picked icon button and the
+   New space / Space settings preview tile wear it (picked = earned); nothing covers the glyph, so its contrast
+   is unchanged. .kw-just: one 160 ms press + one 200 ms foil sweep after a change; static under reduced motion. */
+.kw-sticker.kw-foil-ring {
+  position: absolute;
+  inset: -1px;
+  z-index: 0;
+  height: auto;
+  max-width: none;
+  padding: 2px;
+  border: 0;
+  border-radius: 9px;
+  box-shadow: none;
+  transform: none;
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+.kw-tile-foiled { box-shadow: none !important; }
+.kw-tile-foiled > .kw-foil-ring { inset: 0; border-radius: 12px; }
+.kw-just { --kw-tilt: 0deg; animation: kw-sticker-press 160ms var(--kw-ease) 1 both; }
+.kw-just > .kw-foil-ring::before { animation: kw-foil-sweep 200ms var(--kw-ease) 1 both; }
+@keyframes kw-foil-sweep {
+  from { transform: translateX(-25%); }
+  to { transform: translateX(calc((50% - var(--mx)) / 4)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kw-just,
+  .kw-just > .kw-foil-ring::before { animation: none; }
+}
+
 /* ---------------------------------------------------------------------------------------------
    Avatar moods (AvatarMood / ModernAvatar). Opacity and transform only, 120-200ms or a slow loop;
    static under prefers-reduced-motion.
@@ -605,11 +665,34 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 .kw-mood-finished { animation: kw-mood-out 160ms linear 2840ms 1 forwards; }
 @keyframes kw-avatar-blink { from { opacity: 1; } to { opacity: 0; } }
 .kw-avatar-blink { animation: kw-avatar-blink 1ms linear 160ms 1 both; opacity: 1; }
+/* Living avatars (avatarLife.ts): the shared clock sets data-life (which frame) and data-hop (body up one cell) on the
+   avatar root; the frames are drawn, hidden, by ModernAvatar. A visibility swap of a few cells: no layout, no React. */
+.kw-life { display: none; }
+.kw-avatar[data-life='closed'] .kw-life-closed,
+.kw-avatar[data-life='glanceL'] .kw-life-glanceL,
+.kw-avatar[data-life='glanceR'] .kw-life-glanceR,
+.kw-avatar[data-life='perk'] .kw-life-perk,
+.kw-avatar[data-life='happy'] .kw-life-happy,
+.kw-avatar[data-life='twitch'] .kw-life-twitch { display: inline; }
+.kw-avatar[data-life='closed'] .kw-face-eyes,
+.kw-avatar[data-life='glanceL'] .kw-face-eyes,
+.kw-avatar[data-life='glanceR'] .kw-face-eyes,
+.kw-avatar[data-life='perk'] .kw-face-eyes,
+.kw-avatar[data-life='perk'] .kw-face-mouth,
+.kw-avatar[data-life='happy'] .kw-face-eyes,
+.kw-avatar[data-life='happy'] .kw-face-mouth,
+.kw-avatar[data-life='twitch'] .kw-tw-hide { display: none; }
+.kw-avatar[data-hop] .kw-avatar-body { transform: translateY(-1px); }
+/* A reply that just landed from the live row: one hop (up 120 ms, down), the bot stepping away from the laptop. */
 @media (prefers-reduced-motion: reduce) {
   .kw-mood-dot { animation: none; opacity: 0.8; }
   .kw-mood-finished, .kw-mood-needs_you, .kw-mood-failed,
   .kw-mood-f2, .kw-mood-f3 { animation: none; }
   .kw-avatar-blink { display: none; }
+  /* Nothing moves: no frame ever shows (the clock never starts either), the face stays the mood's still face. */
+  .kw-avatar .kw-life { display: none !important; }
+  .kw-avatar .kw-face-eyes, .kw-avatar .kw-face-mouth, .kw-avatar .kw-tw-hide { display: inline !important; }
+  .kw-avatar[data-hop] .kw-avatar-body { transform: none; }
 }
 
 /* Browser takeover stage (Mira's spec §2, §4, §5): enters with a fade and a slight scale; nothing loops */
@@ -859,6 +942,9 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 }
 .kw-mb-layer { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .kw-mb-spark { position: absolute; top: -3px; left: -6px; line-height: 1; text-shadow: 0 0 2px theme('colors.zinc.950'), 0 0 2px theme('colors.zinc.950'); }
+.kw-model-badge[data-small] .kw-mb-spark { left: -4px; }
+/* small-avatar-badges: the dev hard hat is 12 px under 36 px, same -4 px corner. */
+.kw-avatar-sm .kw-dev-hat { width: 12px; height: 12px; }
 .kw-mb-in { animation: kw-mb-in 150ms ease-out both; }
 .kw-mb-out { animation: kw-mb-out 150ms ease-out both; }
 @keyframes kw-mb-in { from { opacity: 0; } }

@@ -66,11 +66,18 @@ export function untilText(hhmm: string): string {
   return `${h12}${mm ? `:${String(mm).padStart(2, '0')}` : ''} ${hh < 12 ? 'AM' : 'PM'}`;
 }
 
-/** The box's `now` as the wall clock reads it here, 12-hour like the phone's clock(): "11:05 PM". */
+/** The box's `now` as the wall clock reads it here, in the screen's locale like the phone's clock(): "11:05 PM" or "23:05". */
 export function hm(iso?: string): string {
   const d = iso ? new Date(iso) : null;
-  return d && !Number.isNaN(d.getTime()) ? d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
 }
+
+/** The refused-link screen: title, line, and the 10-minute note (m4). */
+export const TV_LINK_USED = [
+  'This big-screen link was already used',
+  'Each link opens one screen. To add another screen, open a new link from the queue card in kwant.',
+  "Links also stop working 10 minutes after they're made.",
+] as const;
 
 export class QueueTV {
   private api: Api<QueueTvView>;
@@ -264,7 +271,7 @@ export class QueueTV {
                       'span',
                       null,
                       h('i', { class: 'nw' }, 'Scan with your phone'),
-                      h('i', { class: 'nw' }, `${v.waiting.toLocaleString('en-US')} waiting`),
+                      h('i', { class: 'nw' }, `${v.waiting.toLocaleString()} waiting`),
                       v.avg_minutes ? h('i', { class: 'nw' }, `~${v.avg_minutes} min each`) : null,
                     ),
                   ),
@@ -292,7 +299,10 @@ export class QueueTV {
         body = this.calm('This queue has ended', 'Thanks for waiting!');
         break;
       case 'signed-out':
-        body = this.calm('This screen link has expired', 'Open the big screen again from the Pocket card in kwant.');
+        // m4 (queue-guest-minors): the #screen= link is one-time and lasts 10 minutes; the box refuses a spent and an
+        // old one alike (401 link_used_or_expired), so the copy names the common case and still holds for the rest,
+        // including a screen that later lost its cookie.
+        body = this.calm(TV_LINK_USED[0], TV_LINK_USED[1], [h('p', { class: 'tvsoft' }, TV_LINK_USED[2])]);
         break;
       case 'missing':
         body = this.calm("This queue isn't here any more", 'The host may have deleted it.');

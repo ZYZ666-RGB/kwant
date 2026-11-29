@@ -6,18 +6,42 @@ import type { Answer, BoardRow, GuestView, Question, Reveal } from './view';
 
 const TOAST_MS = 4000;
 
-/** Plain-words date: "Fri, Dec 4". Dates are calendar days (YYYY-MM-DD), so they are read in UTC. */
+/** Plain-words date in the phone's own locale: "Fri, Dec 4" (en-US), "Fri 4 Dec" (en-GB). Dates are calendar days (YYYY-MM-DD), so they are read in UTC. */
 export function day(iso: string): string {
   const d = new Date(`${iso.slice(0, 10)}T12:00:00Z`);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+  return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
-/** "8:00 PM" in the phone's own time zone. */
+/** "8:00 PM" (or "20:00") in the phone's own time zone and locale. */
 export function clock(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * A time as the phone reads it, against `now`: "8:00 PM" today, "Fri 8:00 PM" within the coming week,
+ * "Fri, Dec 4, 8:00 PM" further out (or in the past), all in the phone's own time zone. `today` says which.
+ */
+export function when(iso: string, now: number): { text: string; today: boolean } {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return { text: '', today: true };
+  const t = clock(iso);
+  const n = new Date(now);
+  if (d.toDateString() === n.toDateString()) return { text: t, today: true };
+  const soon = d.getTime() > now && d.getTime() - now < 6 * DAY_MS;
+  const date = d.toLocaleDateString('en-US', soon ? { weekday: 'short' } : { weekday: 'short', month: 'short', day: 'numeric' });
+  return { text: soon ? `${date} ${t}` : `${date}, ${t}`, today: false };
+}
+
+/** The refusal before the doors open: "Doors open Fri 7:30 PM." from pa1's `opens_at`; today's line without it. */
+export function doorsLine(opensAt: unknown, now: number, n: string): string {
+  const w = typeof opensAt === 'string' ? when(opensAt, now) : null;
+  if (!w?.text) return `This ${n} isn't open yet. Try again in a minute.`;
+  return w.today ? `Doors open at ${w.text}.` : `Doors open ${w.text}.`;
 }
 
 const noun = (v: GuestView): string => v.noun || 'quiz';
@@ -151,6 +175,27 @@ export class GuestApp {
       this.draw();
     }
     this.resend(v);
+    this.askColours();
+  }
+
+  private colourAsk = 0;
+  /**
+   * A quiz state named a team whose colour isn't known (a team made after this phone read `info`, or a seat restored
+   * without the join screen): read the public `info` once for the colours, then the last state again with them. At most every 10 s.
+   */
+  private askColours(): void {
+    if (!this.api.missing || this.gone || this.env.now() - this.colourAsk < 10_000) return;
+    this.colourAsk = this.env.now();
+    void (async () => {
+      const i = await this.api.info();
+      if (!i.ok || this.gone) return;
+      // Not state?since=: with nothing new the box answers 204. The state already read is read again with the colours.
+      const v = this.api.retake();
+      if (!v || this.gone) return;
+      // A patch keeps the rows it drew; the colours are in the rows, so draw them again.
+      this.key = '';
+      this.show(v);
+    })();
   }
 
   /** The box is answering again but this question has no answer from this phone: send the pending one again. */
@@ -328,7 +373,7 @@ export class GuestApp {
     if (!v || scr === 'removed' || scr === 'full' || scr === 'ended' || scr === 'loading') return '';
     if (v.me && scr !== 'lobby' && scr !== 'join') return `${fmt(v.me.score)} pts`;
     if (!v.starts_at) return '';
-    const t = clock(v.starts_at);
+    const t = when(v.starts_at, this.env.now()).text;
     return v.me ? `Starts ${t}` : t;
   }
 
@@ -542,7 +587,7 @@ export class GuestApp {
     else if (r.status === 404) void this.onGone(404, 'not_found');
     else if (err === 'team_full') this.setError('That team just filled up. Pick another one.', '', 'team');
     else if (err === 'name_taken') this.setError('Someone here already has that name. Add a letter, or tap "That\'s me" if it\'s you on a new phone.', name, 'name');
-    else if (err === 'not_open_yet') this.setError(`This ${noun(v)} isn't open yet. Try again in a minute.`);
+    else if (err === 'not_open_yet') this.setError(doorsLine(r.body?.opens_at, this.env.now(), noun(v)));
     else if (err === 'name_too_long') this.setError('Names are 1-20 letters.', '', 'name');
     else if (err === 'name_first_only') this.setError(r.message || 'First name or nickname only, please: no surname, email or phone number.', '', 'name');
     else if (err === 'name_empty') this.setError('Type your name first.', '', 'name');
@@ -833,50 +878,57 @@ export class GuestApp {
 
   private numberAnswer(q: Question, sent: Answer | undefined): Node[] {
     const n = q.number ?? {};
-    if (this.numDraft === null || this.key !== this.keyOf(this.view!)) this.numDraft = n.start ?? 0;
-    let val = sent && 'number' in sent ? sent.number : this.numDraft!;
+    // With no start from the engine the field opens empty: one stray tap must not lock in a guessed 0.
+    if (this.numDraft === null || this.key !== this.keyOf(this.view!)) this.numDraft = n.start ?? null;
+    let val: number | null = sent && 'number' in sent ? sent.number : this.numDraft;
     const input = h('input', {
       class: 'input num tab',
       type: 'text',
       inputmode: 'numeric',
+      enterkeyhint: 'send',
       pattern: '-?[0-9]*',
+      placeholder: 'Your number',
       'aria-labelledby': 'qtext',
       'data-answer': '',
       disabled: !!sent,
     }) as HTMLInputElement;
-    input.value = String(val);
-    const send = h('button', { type: 'submit', class: 'gbtn', 'data-answer': '', 'data-send': '', disabled: !!sent }, sent ? this.sendLabel(q.id) : `Send ${fmt(val)}`);
+    input.value = val == null ? '' : String(val);
+    const send = h('button', { type: 'submit', class: 'gbtn', 'data-answer': '', 'data-send': '', disabled: !!sent || val == null }) as HTMLButtonElement;
+    const label = () => {
+      send.textContent = val == null ? 'Send answer' : `Send ${fmt(val)}`;
+      send.disabled = val == null || this.secsLeft(q) <= 0;
+    };
+    if (sent) send.textContent = this.sendLabel(q.id);
+    else label();
     const set = (x: number) => {
       if (n.min != null) x = Math.max(n.min, x);
       if (n.max != null) x = Math.min(n.max, x);
       val = x;
       this.numDraft = x;
       input.value = String(x);
-      send.textContent = `Send ${fmt(x)}`;
+      label();
     };
     input.addEventListener('input', () => {
-      const x = parseInt(input.value.replace(/[^0-9-]/g, ''), 10);
-      if (!Number.isNaN(x)) {
-        val = x;
-        this.numDraft = x;
-        send.textContent = `Send ${fmt(x)}`;
-      }
+      const raw = input.value.trim();
+      val = /^-?[0-9]+$/.test(raw) ? parseInt(raw, 10) : null;
+      this.numDraft = val;
+      label();
     });
     const minus = h('button', { type: 'button', class: 'gbtn ghost step', 'aria-label': 'Minus 1', 'data-answer': '', disabled: !!sent }, '−');
     const plus = h('button', { type: 'button', class: 'gbtn ghost step', 'aria-label': 'Plus 1', 'data-answer': '', disabled: !!sent }, '+');
-    minus.addEventListener('click', () => set(val - 1));
-    plus.addEventListener('click', () => set(val + 1));
+    minus.addEventListener('click', () => set(val == null ? -1 : val - 1));
+    plus.addEventListener('click', () => set(val == null ? 1 : val + 1));
     const form = h(
       'form',
       { class: 'stack' },
       h('div', { class: 'numrow' }, minus, input, plus),
-      h('p', { class: 'small center' }, q.hint || 'Closest answer wins. Exact gets a 50 point bonus.'),
+      h('p', { class: 'small center' }, q.hint || 'Send the number. Your first answer counts.'),
       send,
       h('p', { class: 'small center', 'data-note': '', role: 'status' }, sent ? this.failNote(q.id) : ''),
     );
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      if (this.sent.has(q.id) || this.secsLeft(q) <= 0) return;
+      if (val == null || this.sent.has(q.id) || this.secsLeft(q) <= 0) return;
       const a = { number: val };
       this.sent.set(q.id, a);
       form.querySelectorAll<HTMLButtonElement | HTMLInputElement>('[data-answer]').forEach((b) => (b.disabled = true));
@@ -932,6 +984,7 @@ export class GuestApp {
       this.confirmed.add(q.id);
       this.failing.delete(q.id);
       const cur = this.view?.question;
+      // A reply older than a push already drawn (the reveal) gives no view: the answer still counts, the screen stays.
       if (r.ok && r.view) this.show(r.view);
       else if (cur?.id === q.id && this.view?.phase === 'question') this.show({ ...this.view, question: { ...cur, answer: cur.answer ?? a, secs_left: this.secsLeft(cur) } });
       return;
@@ -1003,6 +1056,14 @@ export class GuestApp {
         h('p', { class: 'soft said' }, 'You wrote ', h('b', null, `"${r.yours ?? ''}"`), `. ${r.why || 'Close enough, so it counts.'}`),
         h('div', { class: 'pts' }, sign(r.points)),
       );
+    } else if (r.outcome === 'judging') {
+      // Pending is waiting, not earned: neutral panel and no icon (the guest kit's `info` glyph draws a padlock, which reads as Locked in).
+      panel = h(
+        'div',
+        { class: 'panel big-result' },
+        h('div', { class: 'word mid' }, 'Close one'),
+        h('p', { class: 'soft said' }, 'You wrote ', h('b', null, `"${r.yours ?? ''}"`), '. Quizmaster is checking whether it counts.'),
+      );
     } else if (r.outcome === 'overturned') {
       panel = h(
         'div',
@@ -1058,7 +1119,8 @@ export class GuestApp {
   private between(v: GuestView): HTMLElement {
     const b = v.between!;
     const mine = b.board.find((r) => r.me);
-    const line = !mine || !mine.move ? (mine ? 'Your team: same place as last round' : '') : `Your team: ${mine.move > 0 ? 'up' : 'down'} ${Math.abs(mine.move)} place${Math.abs(mine.move) === 1 ? '' : 's'} this round`;
+    // Only a move the box sent is told: with none (the quiz engine sends no moves yet) there is no line.
+    const line = !mine || mine.move == null ? '' : !mine.move ? 'Your team: same place as last round' : `Your team: ${mine.move > 0 ? 'up' : 'down'} ${Math.abs(mine.move)} place${Math.abs(mine.move) === 1 ? '' : 's'} this round`;
     const lb = h('div', { class: 'lb', role: 'list' });
     add(lb, b.board.slice(0, 5).map((r) => {
       const el = this.row(r);
@@ -1069,7 +1131,7 @@ export class GuestApp {
     return h(
       'div',
       { class: 'body' },
-      h('div', { class: 'qmeta' }, h('span', null, `After round ${b.after_round} of ${b.rounds}`), h('span', { 'data-next': '' }, b.next_in_secs != null ? '' : 'Next round soon')),
+      h('div', { class: 'qmeta' }, h('span', null, `After round ${b.after_round} of ${b.rounds}`), h('span', { 'data-next': '' }, b.next_in_secs != null ? '' : b.rounds && b.after_round >= b.rounds ? 'Final scores next' : 'Next round soon')),
       b.line ? h('div', { class: 'say' }, quizmaster(48, 'finished'), h('div', { class: 'b lg' }, b.line)) : null,
       lb,
       line ? h('p', { class: 'small center' }, line) : null,

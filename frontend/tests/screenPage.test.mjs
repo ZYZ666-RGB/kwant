@@ -2,6 +2,7 @@
 // real QuizView shapes), the screen never calling a host write, the link's token wiped before the first request,
 // the phone's backoff while the box is away, reduced motion, and no text under 32 px at 1920.
 // The live half (the built page in Chrome under pa1's CSP, at 1920x1080) is guest/e2e/csp.mjs.
+import './pinLocale.mjs'; // en-US default, whatever the machine's locale
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -223,6 +224,36 @@ test('winners: one holo sticker, podium 2-1-3, five stars; ended stays on the wi
   assert.equal(t.screen(), 'winners');
 });
 
+test('winners: tied teams both stand on the tall block; the order stays 2-1-3 (ux-pass-0952 f)', async () => {
+  const t = await open('winners');
+  const b = scenes.winners.team_board;
+  t.push({ ...scenes.winners, team_board: [{ ...b[0], rank: 1, tied: true }, { ...b[1], score: b[0].score, rank: 1, tied: true }, ...b.slice(2)] });
+  assert.deepEqual(t.$$('.podium .pod').map((p) => p.className), ['pod p1', 'pod p1', 'pod p3']);
+  assert.deepEqual(t.$$('.podium .tn').map((p) => p.textContent), ['Fact Hunters', 'Quizzly Bears', 'The Late Answers']);
+  assert.equal(t.$('.winner').textContent, 'Quizzly Bears and Fact Hunters win!');
+  assert.equal(t.$$('.kw-sticker-holo').length, 1);
+});
+
+test('winners: a 0-0 final has no holo sticker, no stars and reads Final scores; a real win keeps them (ux-pass-0952 e, D1)', async () => {
+  const t = await open('winners');
+  assert.equal(t.$$('.kw-sticker-holo').length, 1);
+  assert.equal(t.$$('.tvstar').length, 5);
+  const b = scenes.winners.team_board;
+  t.push({ ...scenes.winners, team_board: [{ ...b[0], rank: 1, tied: true }, { ...b[1], score: b[0].score, rank: 1, tied: true }, ...b.slice(2)] });
+  assert.equal(t.$$('.tvstar').length, 5);
+  const zero = scenes.winners.team_board.slice(0, 2).map((r) => ({ ...r, score: 0, rank: 1, tied: true }));
+  t.push({ ...scenes.winners, team_board: zero });
+  assert.equal(t.screen(), 'winners');
+  assert.equal(t.$$('.kw-sticker-holo').length, 0);
+  assert.equal(t.$('.bigsticker'), null);
+  assert.equal(t.$('.winner').textContent, 'Final scores');
+  assert.ok(!t.text().includes('Winners'));
+  assert.equal(t.$('.tvstars'), null);
+  assert.equal(t.$$('.tvstar').length, 0);
+  assert.equal(t.$$('.twinkle').length, 0);
+  assert.deepEqual(t.$$('.podium .pod').map((p) => p.className), ['pod p1', 'pod p1']);
+});
+
 test('reduced motion: no drop-in, no twinkle, no reorder slide', async () => {
   const t = await open('lobby', { still: true });
   t.push({ ...scenes.lobby, lobby: [...scenes.lobby.lobby, { name: 'Eli', team: null }] });
@@ -244,7 +275,7 @@ test('reduced motion: no drop-in, no twinkle, no reorder slide', async () => {
 
 test('the screen signs in once with its token, then only reads host/state?view=screen and ws?view=screen; never a host write', async () => {
   const t = await open('question');
-  assert.deepEqual(t.calls[0], { at: t.calls[0].at, method: 'POST', path: 'host/signin', body: { key: 'tok-1' } });
+  assert.deepEqual(t.calls[0], { at: t.calls[0].at, method: 'POST', path: 'host/signin', body: { token: 'tok-1' } });
   assert.equal(t.sockets[0].url, 'ws://localhost:8790/api/pocket/screen-question/ws?view=screen');
   t.sockets[0].onopen();
   // The socket drops: the screen asks state, gets it, opens again.
@@ -279,7 +310,7 @@ test('no WebSocket: the screen polls host/state?view=screen&since=', async () =>
 
 test('the fake box refuses any host write from a screen session (403 screen_only) and records it', () => {
   const box = new ScreenBox('screen-question');
-  assert.equal(box.handle('host/signin', { key: 'x' }, { method: 'POST' }).status, 200);
+  assert.equal(box.handle('host/signin', { token: 'x' }, { method: 'POST' }).status, 200);
   for (const w of ['host/action', 'host/next', 'host/pause', 'host/end']) assert.equal(box.handle(w, {}, { signed: true, method: 'POST' }).status, 403);
   assert.equal(box.writes.length, 4);
 });
@@ -287,7 +318,10 @@ test('the fake box refuses any host write from a screen session (403 screen_only
 test('an expired or used link says so; a reload with the cookie reads state without signing in', async () => {
   const t = await open('expired');
   assert.equal(t.screen(), 'signed-out');
-  assert.ok(t.text().includes('This screen link has expired'));
+  assert.ok(t.text().includes('This big-screen link was already used'));
+  assert.ok(t.text().includes('Each link opens one screen. To add another, press Big screen on the quiz card in kwant.'));
+  assert.ok(t.text().includes("Links also stop working 10 minutes after they're made."));
+  assert.doesNotMatch(t.text(), /expired|Pocket card/);
   const r = harness('lobby', { token: null });
   void r.app.start();
   await flush();
@@ -456,7 +490,7 @@ test('leaderboard: no move column when the box sends no moves; the solo board sh
 test('expired and gone: the Quizmaster rests (no thinking dots); paused and away keep thinking', async () => {
   const t = await open('expired');
   assert.equal(t.screen(), 'signed-out');
-  assert.match(t.text(), /This screen link has expired/);
+  assert.match(t.text(), /This big-screen link was already used/);
   const rest = t.$('.tvqm').outerHTML;
   const p = await open('paused');
   assert.notEqual(p.$('.tvqm').outerHTML, rest);
@@ -476,13 +510,13 @@ test('sign-in 429 slow_down retries on the backoff with the same token instead o
   assert.equal(t.screen(), 'lobby');
   const ins = t.calls.filter((c) => c.path === 'host/signin');
   assert.equal(ins.length, 3);
-  assert.ok(ins.every((c) => c.body.key === 'tok-1'));
+  assert.ok(ins.every((c) => c.body.token === 'tok-1'));
   t.app.gone(401);
 });
 
 test('the fake uses the real v1.1 messages for a used link and a screen-only refusal', () => {
   const b = new ScreenBox('screen-expired');
-  assert.equal(b.handle('host/signin', { key: 'x' }, { method: 'POST' }).body.message, 'This link was already used or is too old. Open a new one from the card.');
+  assert.equal(b.handle('host/signin', { token: 'x' }, { method: 'POST' }).body.message, 'This link was already used or is too old. Open a new one from the card.');
   const c = new ScreenBox('screen-lobby');
   assert.equal(c.handle('host/next', {}, { method: 'POST', signed: true }).body.message, 'This screen can only show the game.');
 });

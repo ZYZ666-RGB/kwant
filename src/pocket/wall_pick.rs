@@ -285,9 +285,9 @@ fn leaves_line(leaves: Option<&str>) -> String {
 pub fn ready_copy(title: &str, n: usize, all: bool, leaves: Option<&str>) -> (String, String) {
     let t = schedule::short_title(title);
     let line = if all {
-        format!("{t} closed with {n} photos, so all {n} are in the best. Look them over on the card; guests see them only after you say yes.")
+        format!("{t} closed with {n} photos, so all {n} are in the best. Look them over on the wall card; guests see them only after you say yes.")
     } else {
-        format!("I picked the best {n} photos from {t}. Look them over on the card and swap any you like; guests see them only after you say yes.")
+        format!("I picked the best {n} photos from {t}. Look them over on the wall card and swap any you like; guests see them only after you say yes.")
     };
     (format!("Best photos ready: {t}"), line + &leaves_line(leaves))
 }
@@ -327,6 +327,26 @@ async fn zone_and_origin(state: &AppState, s: &Snapshot) -> (Zone, Option<Origin
 /// the stop, so its lines always have a date (CI at d86a9d2d: they came out without one).
 fn leaves_at(expires_at: Option<DateTime<Utc>>, stopped: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
     expires_at.or_else(|| stopped.map(|t| t + chrono::Duration::days(wall::KEEP_DAYS)))
+}
+
+/// wall-dates-agree m11: the view's `delete_on` (YYYY-MM-DD) as the chat lines say it: the day
+/// the photos leave ([`leaves_at`]: `expires_at` once ended, i.e. `ended_at + 30` days) on the
+/// person's clock (the schedule zone; UTC without one, as [`zone_and_origin`]).
+pub fn delete_on(s: &Snapshot) -> Option<String> {
+    let zone = s.zone.clone().unwrap_or_else(|| Zone::parse("UTC"));
+    leaves_at(s.row.expires_at, stopped_at(s)).map(|t| zone.local(t).date().to_string())
+}
+
+/// Puts [`delete_on`] in a wall's view, lobby or summary in place of the kit's guess (which only
+/// sees the spec, so it said `closes_at + 30` in UTC). Other kits and views without the field
+/// are left alone.
+pub fn fill_delete_on(s: &Snapshot, view: &mut Value) {
+    if s.row.kit != wall::ID {
+        return;
+    }
+    if let Some(o) = view.as_object_mut().filter(|o| o.contains_key("delete_on")) {
+        o.insert("delete_on".into(), json!(delete_on(s)));
+    }
 }
 
 /// The day the pocket's photos leave this box, on the person's clock (as in the state-8 line).
@@ -573,12 +593,12 @@ mod tests {
         assert_eq!(title, "Best photos ready: Mia & Jonas's wedding");
         assert_eq!(
             ready,
-            "I picked the best 30 photos from Mia & Jonas's wedding. Look them over on the card and swap any you like; guests see them only after you say yes. All the photos leave this box on Dec 28."
+            "I picked the best 30 photos from Mia & Jonas's wedding. Look them over on the wall card and swap any you like; guests see them only after you say yes. All the photos leave this box on Dec 28."
         );
         let (_, all) = ready_copy(w, 12, true, Some("Dec 28"));
         assert_eq!(
             all,
-            "Mia & Jonas's wedding closed with 12 photos, so all 12 are in the best. Look them over on the card; guests see them only after you say yes. All the photos leave this box on Dec 28."
+            "Mia & Jonas's wedding closed with 12 photos, so all 12 are in the best. Look them over on the wall card; guests see them only after you say yes. All the photos leave this box on Dec 28."
         );
         let (title, failed) = failed_copy(w, Some("Dec 28"));
         assert_eq!(title, "Best photos not picked: Mia & Jonas's wedding");

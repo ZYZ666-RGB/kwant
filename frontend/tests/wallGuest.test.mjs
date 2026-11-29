@@ -2,6 +2,7 @@
 // API, the upload queue (one at a time, retry, 429, closed, away), the error copy, G1-G8 against the fake wall box
 // (guest/fake/wall.mjs), the TV's slideshow rules, and the two CSS files' token and size rules. The browser half
 // (G1-G8 at 390 px and TV1-TV4 at 1920 under pa1's CSP, with shots) is guest/e2e/csp.mjs.
+import './pinLocale.mjs'; // en-US default, whatever the machine's locale
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -60,6 +61,22 @@ test('view: only a wall pocket maps; a seat gets the wall and its own photos, no
   assert.equal(pub.me, undefined);
   assert.deepEqual(pub.wall, [], 'no seat: no photos');
   assert.equal(pub.count, wallPhotos.length);
+});
+
+test("wall-dates-followups 1: the page says the server's delete day (the person's clock), not the UTC day of expires_at", () => {
+  const b = new WallBox('wall-live');
+  // Pago_Pago (-11): ended Nov 26 18:00 local, so expires_at is Dec 27 05:00 UTC but the photos go on Dec 26 there
+  const e = b.env(true);
+  e.pocket = { ...e.pocket, state: 'ended', expires_at: '2026-12-27T05:00:00Z' };
+  e.view = { ...e.view, delete_on: '2026-12-26' };
+  const v = m.wallFrom(e).view;
+  assert.equal(v.deletes_on, '2026-12-26');
+  assert.ok(!String(v.deletes_on).startsWith('2026-12-27'), 'never the UTC day');
+  // An older box with no delete_on: expires_at is still a date to show
+  const old = b.env(true);
+  old.pocket = { ...old.pocket, state: 'ended', expires_at: '2026-12-27T05:00:00Z' };
+  delete old.view.delete_on;
+  assert.equal(m.wallFrom(old).view.deletes_on, '2026-12-27T05:00:00Z');
 });
 
 test('tv view: the screen state maps oldest first with its count; another kit does not', () => {
@@ -412,6 +429,24 @@ test('G1 join: keep line first, picked files wait, then join sends them (G2) and
   t.app.stop();
 });
 
+test('m13: one photo reads "It sends" / "It shows", more read "They"', async () => {
+  const t = await open('wall-join');
+  await pick(t, [jpg('a.jpg')]);
+  assert.match(t.text(), /1 photo picked\. It sends once you join\./);
+  assert.match(t.text(), /It shows on the TV and here once/);
+  assert.doesNotMatch(t.text(), /They (send|show)/);
+  await type(t.$('#w-name'), 'Sam');
+  await type(t.$('#w-pin'), '1234');
+  await flush();
+  await t.advance(50);
+  if (t.screen() === 'join') await submit(t.$('form'));
+  await t.advance(50);
+  assert.equal(t.screen(), 'wall');
+  assert.match(t.text(), /Thanks, Sam! Your 1 photo is with Mia\. It shows here and on the TV once Mia says yes\./);
+  assert.doesNotMatch(t.$('[data-thanks]').textContent, /They show/);
+  t.app.stop();
+});
+
 test('G3 live wall: yours first with Waiting for Mia, the wall newest first, 12 then Show more, no counts of others', async () => {
   const t = await open('wall-live');
   assert.equal(t.screen(), 'wall');
@@ -601,7 +636,7 @@ test('safety: nothing from the box is parsed as HTML, no style attributes, no em
 
 // ---------- the big screen ----------
 
-function tv(name, { still = false } = {}) {
+function tv(name, { still = false, token = 'tok' } = {}) {
   let now = 0;
   let timers = [];
   let nextId = 1;
@@ -634,7 +669,7 @@ function tv(name, { still = false } = {}) {
   };
   const root = document.getElementById('app');
   root.replaceChildren();
-  const app = new m.WallTV(root, env, name, 'tok');
+  const app = new m.WallTV(root, env, name, token);
   const advance = async (ms) => {
     const end = now + ms;
     for (;;) {
@@ -762,6 +797,24 @@ test('TV ended and away: calm screens with Snap; away has Try now', async () => 
   await flush();
   assert.equal(a.screen(), 'away');
   assert.match(a.text(), /Try now/);
+  a.app.stop();
+});
+
+test('TV used link (tv-link-used-copy): already used, one screen per link, Big screen on the wall card, the 10-minute note; Snap rests', async () => {
+  const t = tv('screen-wall-slides', { token: 'used' });
+  await t.app.start();
+  await flush();
+  assert.equal(t.screen(), 'signed-out');
+  assert.equal(t.$('h1').textContent, 'This big-screen link was already used');
+  const soft = t.$$('.tvcalm .tvsoft').map((p) => p.textContent);
+  assert.deepEqual(soft, ['Each link opens one screen. To add another, press Big screen on the wall card in kwant.', "Links also stop working 10 minutes after they're made."]);
+  assert.doesNotMatch(t.text(), /expired|Pocket card/);
+  const rest = t.$('.tvqm').outerHTML;
+  assert.doesNotMatch(rest, /mood-thinking/);
+  const a = tv('screen-wall-away');
+  void a.app.start();
+  await flush();
+  assert.notEqual(a.$('.tvqm').outerHTML, rest, 'the used-link Snap rests; away keeps thinking');
   a.app.stop();
 });
 

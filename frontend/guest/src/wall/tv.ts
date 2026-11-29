@@ -19,6 +19,13 @@ export const PILL_MS = 4000;
 export const MOVE_MS = 200;
 const GRID = 6;
 
+/** The refused-link screen: title, line, and the 10-minute note (tv-link-used-copy, same as the queue TV in #1384). */
+export const WALL_TV_LINK_USED = [
+  'This big-screen link was already used',
+  'Each link opens one screen. To add another, press Big screen on the wall card in kwant.',
+  "Links also stop working 10 minutes after they're made.",
+] as const;
+
 export class WallTV {
   private api: Api<TvView>;
   private live: Live<TvView>;
@@ -251,7 +258,7 @@ export class WallTV {
 
   private counter(extra = ''): Kid {
     const n = this.view?.count;
-    return n == null ? (extra ? extra.replace(/^ · /, '') : null) : `${n.toLocaleString('en-US')} ${n === 1 ? 'photo' : 'photos'}${extra}`;
+    return n == null ? (extra ? extra.replace(/^ · /, '') : null) : `${n.toLocaleString()} ${n === 1 ? 'photo' : 'photos'}${extra}`;
   }
 
   private corner(): HTMLElement {
@@ -342,7 +349,8 @@ export class WallTV {
         body = this.calm('The wall is closed', 'Thanks for adding your photos!', 'finished');
         break;
       case 'signed-out':
-        body = this.calm('This screen link has expired', 'Open the big screen again from the Pocket card in kwant.', undefined);
+        // tv-link-used-copy: same as the quiz TV; the link is one-time and lasts 10 minutes.
+        body = this.calm(WALL_TV_LINK_USED[0], WALL_TV_LINK_USED[1], undefined, [h('p', { class: 'tvsoft' }, WALL_TV_LINK_USED[2])]);
         break;
       case 'missing':
         body = this.calm("This wall isn't here any more", 'The host may have deleted it.', undefined);

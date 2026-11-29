@@ -344,8 +344,10 @@ test('32j: waiting lines name the teammate and the ask; no ask keeps "working on
   assert.equal(t.delegationStatusLine('running', 'Writer', { waiting: 'question' }), 'Writer asked you a question');
   assert.equal(t.delegationStatusLine('running', 'Writer', { waiting: null }), 'Writer is working on it');
   assert.equal(t.delegationStatusLine('running', 'Writer'), 'Writer is working on it');
-  // Only a running teammate can be waiting on the person: other states keep their own line.
+  // Only a running teammate can wait on an approval; a finished one can still have its question open.
   assert.equal(t.delegationStatusLine('completed', 'Writer', { waiting: 'approval' }), 'Writer finished');
+  assert.equal(t.delegationStatusLine('completed', 'Writer', { waiting: 'question' }), 'Writer needs your answer to finish');
+  assert.equal(t.delegationStatusLine('completed', 'Writer', { waiting: null }), 'Writer finished');
   assert.equal(t.delegationStatusLine('queued', 'Writer', { waiting: 'question' }), 'Waiting for Writer to start');
 });
 
@@ -399,20 +401,84 @@ test('32j: the card says the teammate is waiting, in amber with a hand, and its 
   }
 });
 
-test('32j: without an ask, or once finished, the card is unchanged', () => {
+test('32j: without an ask, or finished with no open question, the card is unchanged', () => {
   const working = card.render(props({ meta: wMeta, live: { ...delegation('running'), id: 'd1' }, waiting: null }));
   assert.match(working, /Writer is working on it/);
   assert.match(working, /animate-spin/);
   assert.match(working, /Open Writer&#x27;s thread|Open Writer's thread/);
-  const done = card.render(props({ meta: wMeta, live: { ...delegation('completed'), id: 'd1' }, waiting: 'approval' }));
-  assert.match(done, /Writer finished/);
-  assert.doesNotMatch(done, /Go to it|needs your OK/);
+  for (const waiting of ['approval', null]) {
+    const done = card.render(props({ meta: wMeta, live: { ...delegation('completed'), id: 'd1' }, waiting }));
+    assert.match(done, /Writer finished/);
+    assert.doesNotMatch(done, /Go to it|needs your OK|needs your answer/);
+    assert.doesNotMatch(done, /border-amber-500\/30|lucide-hand/);
+    assert.match(done, /Open Writer&#x27;s thread|Open Writer's thread/);
+  }
+});
+
+test('tnac: a finished teammate whose question is still open says it needs the answer, in amber, with "Go to it"', () => {
+  const rMeta = { ...wMeta, kind: 'delegation_result', status: 'completed' };
+  const html = card.render(props({ meta: rMeta, text: 'Blocked: the budget per person.', live: { ...delegation('completed'), id: 'd1' }, waiting: 'question' }));
+  assert.match(html, /Result from/, 'the heading stays');
+  assert.match(html, /Blocked: the budget per person\./, 'the result text stays');
+  assert.match(html, /role="status"[^>]*>.*Writer needs your answer to finish/s);
+  assert.doesNotMatch(html, /Writer finished/);
+  assert.match(html, /lucide-hand/);
+  assert.match(html, /border-amber-500\/30/);
+  assert.match(html, /text-amber-300/);
+  assert.match(html, />Go to it</);
+  assert.match(html, /aria-label="Go to Writer&#x27;s thread"|aria-label="Go to Writer's thread"/);
+  assert.doesNotMatch(html, /Stop “/, 'Stop only while it runs');
+  assert.doesNotMatch(html, /holo|kw-sticker/);
+});
+
+// ---------------------------------------------------------------------------
+// limit-wait-says-so (m3 card half): a hand-off a usage limit holds says when it's back
+
+const NOW = Date.parse('2026-11-28T15:40:00Z');
+const held = (retry_at) => ({ ...delegation('running'), id: 'd1', retry_at });
+
+test('limit-wait-says-so: a live record with a future retry_at waits for the usage limit; past, unreadable or none does not', () => {
+  assert.equal(t.delegationWaiting(wMeta, [], {}, held('2026-11-28T15:42:00Z'), NOW), 'usage_limit');
+  assert.equal(t.delegationWaiting(wMeta, [], {}, held('2026-11-28T15:39:00Z'), NOW), null, 'the retry is starting: back to working');
+  assert.equal(t.delegationWaiting(wMeta, [], {}, held('soon'), NOW), null, 'unreadable time');
+  assert.equal(t.delegationWaiting(wMeta, [], {}, held(null), NOW), null);
+  assert.equal(t.delegationWaiting(wMeta, [], {}, { ...delegation('running'), id: 'd1' }, NOW), null, 'no retry_at at all');
+  assert.equal(t.delegationWaiting(wMeta, [], {}, undefined, NOW), null, 'no live record yet');
+  // An ask to the person outranks the limit
+  assert.equal(t.delegationWaiting(wMeta, [], { q1: ques() }, held('2026-11-28T15:42:00Z'), NOW), 'question');
+  assert.equal(t.delegationWaiting(wMeta, [appr()], {}, held('2026-11-28T15:42:00Z'), NOW), 'approval');
+  assert.equal(t.delegationRetryAt(held('2026-11-28T15:42:00Z'), NOW)?.toISOString(), '2026-11-28T15:42:00.000Z');
+});
+
+test('limit-wait-says-so: the line says the teammate waits for the usage limit and when it is back', () => {
+  assert.equal(t.delegationStatusLine('running', 'Researcher', { waiting: 'usage_limit', back: '16:42' }), 'Researcher waits for the usage limit · back 16:42');
+  assert.equal(t.delegationStatusLine('running', 'Researcher', { waiting: 'usage_limit' }), 'Researcher waits for the usage limit', 'no time: never guesses one');
+  assert.equal(t.delegationStatusLine('completed', 'Researcher', { waiting: 'usage_limit', back: '16:42' }), 'Researcher finished');
+});
+
+test('limit-wait-says-so: the card shows the wait in quiet amber with a clock, no spinner, and keeps its thread button', () => {
+  const at = new Date(Date.now() + 60 * 60_000);
+  const html = card.render(props({ meta: wMeta, live: held(at.toISOString()), waiting: 'usage_limit' }));
+  assert.match(html, /role="status"[^>]*>.*Writer waits for the usage limit · back (\w{3} )?\d{1,2}:\d{2}(\u00a0[AP]M)?</s, 'the time on the person\'s clock');
+  assert.doesNotMatch(html, /is working on it/);
+  assert.doesNotMatch(html, /animate-spin/, 'no spinner while it waits');
+  assert.match(html, /lucide-clock/, 'a clock icon');
+  assert.doesNotMatch(html, /lucide-hand/, 'not the hand: nothing for the person to do');
+  assert.match(html, /text-amber-300/);
+  assert.doesNotMatch(html, />Go to it</, 'not an ask');
+  assert.match(html, /Open Writer&#x27;s thread|Open Writer's thread/);
+  assert.match(html, /Stop “Draft the email”/, 'Stop stays');
+  // Once the retry starts (no retry_at), the same card is back to working
+  const working = card.render(props({ meta: wMeta, live: { ...delegation('running'), id: 'd1' }, waiting: null }));
+  assert.match(working, /Writer is working on it/);
+  assert.match(working, /animate-spin/);
 });
 
 test('32j: App passes the waiting state to the delegation card from pending approvals and questions', async () => {
   const app = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
   const fn = app.slice(app.indexOf('const renderDelegation'), app.indexOf('// Search result picked'));
-  assert.match(fn, /delegationWaiting\(meta, pendingApprovals, questions\)/);
+  assert.match(fn, /delegationWaiting\(meta, pendingApprovals, questions, live\)/, 'limit-wait-says-so: with the live record');
+  assert.match(fn, /const live = delegations\[meta\.delegation_id\]/);
   assert.match(fn, /delegationWaitingApproval\(meta, pendingApprovals\)/);
   assert.match(fn, /approvalAction\(/, 'the approval card\'s own words');
   assert.match(fn, /waiting=\{/);

@@ -19,6 +19,33 @@ export function onlyAskOpen(s: AskOnlyState): boolean {
   return !!s.streaming && !!s.awaitingAnswer && !s.awaitingBrowser && !s.approvalOpen && !s.queued && !s.writing;
 }
 
+/**
+ * What a chat's running turns wait on, for ChatView's flags. `answer`: every running turn waits on the person.
+ * `step`: one waits on a step, browser or Tools, so it's never the question layout. `tools`: every step it
+ * waits on is fixed in Tools, so the words say Tools (0.9.55, Rigel F1 on #1264).
+ */
+export function stepWaitFlags(
+  turns: { turn_id: string; state: string }[],
+  awaiting: Set<string>,
+  browser: Set<string>,
+  tools: Set<string>,
+): { answer: boolean; step: boolean; tools: boolean } {
+  const running = turns.filter((t) => t.state === 'running');
+  const answer = running.length > 0 && running.every((t) => awaiting.has(t.turn_id));
+  const step = answer && running.some((t) => browser.has(t.turn_id) || tools.has(t.turn_id));
+  return { answer, step, tools: step && !running.some((t) => browser.has(t.turn_id)) };
+}
+
+/**
+ * thread-waiting-once (0.9.60, Mira's m6): the banner yields to the Needs-you strip when the strip shows the
+ * same open question (the asking bot has a question on the strip). The card and the strip already say it;
+ * the banner would be the third time. No asker known, no matching question, or the strip stepped aside: the
+ * banner stays as before. Only the ask-only state: other banner waits never reach here.
+ */
+export function bannerYieldsToStrip(s: { askOnly: boolean; askerId?: string | null; stripQuestionBots?: readonly string[]; stripAside?: boolean }): boolean {
+  return s.askOnly && !s.stripAside && !!s.askerId && !!s.stripQuestionBots?.includes(s.askerId);
+}
+
 /** One line for each thing the chat waits on the person for. Later lines (waiting checks) add a kind. */
 export interface WaitingLine {
   kind: 'answer';

@@ -6,6 +6,7 @@ import { Api, Env, Fail, Live } from '../api';
 import { AVATARS, creature, fmt, h, icon, Kid } from '../dom';
 import { clock, day } from '../app';
 import { cap, PinInput, pinCopy, Problem } from '../santa/pin';
+import { Ballots, Store } from './ballot';
 import { gaIcon, tally } from './look';
 import { Answer, FOOD_LABELS, gatherFrom, GatherView, move, nth, Screen, screenOf, Slot, Votes, whoSees } from './view';
 
@@ -22,33 +23,77 @@ export type GatherEnv = Env & {
   now: () => number;
   setInterval: (f: () => void, ms: number) => number;
   clearInterval: (id: number) => void;
+  /** localStorage when the browser allows it: this phone's ballot token and the order it sent (secret-ballot-open-phase). */
+  store?: Store | null;
+  /** crypto.getRandomValues, for the ballot token. */
+  random?: (b: Uint8Array) => Uint8Array;
 };
 
-/** "Dec 4" (a calendar day in UTC, like ../app.ts `day`). */
+/** "Dec 4" (en-US), "4 Dec" (en-GB): a calendar day in UTC, in the phone's locale, like ../app.ts `day`. */
 export function shortDay(iso: string): string {
   const d = new Date(`${iso.slice(0, 10)}T12:00:00Z`);
   if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
 /** "Thu 8 PM": a moment in this phone's time zone, for the bar. */
 export function closesShort(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  const wd = d.toLocaleDateString('en-US', { weekday: 'short' });
+  const wd = d.toLocaleDateString(undefined, { weekday: 'short' });
   return `${wd} ${clock(iso).replace(':00 ', ' ')}`;
 }
 
-/** "Thu, Dec 10 at 8:00 PM" in this phone's time zone. */
+/** "Thu, Dec 10 at 8:00 PM" (en-US), "Thu 10 Dec at 20:00" (en-GB): this phone's time zone and locale. */
 export function at(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return `${d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} at ${clock(iso)}`;
+  return `${d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })} at ${clock(iso)}`;
 }
 
+// "12 coming, incl. 3 plus-ones": coming counts plus-ones (gather.rs), so name them only when there are some.
+// verb: false drops "coming" where the heading already asks it ("Who's coming · 12, incl. 3 plus-ones").
+export function comingLine(c: { yes: number; coming: number }, o: { verb?: boolean } = {}): string {
+  const p = c.coming - c.yes;
+  const n = o.verb === false ? fmt(c.coming) : `${fmt(c.coming)} coming`;
+  return p > 0 ? `${n}, incl. ${fmt(p)} ${p === 1 ? 'plus-one' : 'plus-ones'}` : n;
+}
 const poss = (name: string): string => `${name}'s`;
 /** "A", "A and B", "A, B and C". */
 const and = (xs: string[]): string => (xs.length < 2 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+/** Whether the server still holds an answer of this guest's that "Keep my answer as it was" could go back to. */
+const holds = (v: GatherView): boolean => {
+  const m = v.mine;
+  if (!v.seat || !m) return false;
+  if (v.facts.face === 'signup') return m.slot !== undefined || !!m.waiting;
+  return v.facts.face === 'rsvp' ? !!m.answer : m.voted;
+};
+
+/** The RSVP price as the host typed it, without a trailing "each" under the "Each" label (m2: not "Each EUR 15 each"). */
+export function eachPrice(price: string): string {
+  const t = price.replace(/[\s,;:.-]*\beach\s*\.?\s*$/i, '').trim();
+  return t || price;
+}
+
+/**
+ * The done panel's words after a let-go or leave, from the view before the call and the one the server sent back.
+ * Nothing is counted here: who moved up is the name new to the slot, and "was anyone waiting" is the box's own count.
+ */
+export function letGoLines(before: GatherView, after: GatherView | undefined): { title: string; line: string } {
+  const m = before.mine;
+  const id = m?.waiting?.slot ?? m?.slot;
+  const s = before.facts.slots.find((x) => x.slot === id);
+  const label = s?.name ?? 'your';
+  if (m?.waiting) return { title: s ? `You left the waiting list for ${s.name}.` : 'You left the waiting list.', line: '' };
+  const title = s ? `You let your ${label} spot go.` : 'You let your spot go.';
+  if (!s || s.waiting === 0) return { title, line: 'Nobody was waiting.' };
+  const now = after?.facts.slots.find((x) => x.slot === id);
+  const had = new Set((s.people ?? []).map((p) => p.id));
+  const meId = before.seat?.id;
+  const up = now?.people?.find((p) => p.id !== meId && !had.has(p.id));
+  return { title, line: up ? `${up.name} moved up.` : 'The first person waiting has it now.' };
+}
+
 /** A creature for a new guest: the page has no picker (G1), so it follows the name. Not a number anyone sees. */
 export const avatarFor = (name: string): string => AVATARS[[...name.trim().toLowerCase()].reduce((a, c) => a + c.codePointAt(0)!, 0) % AVATARS.length];
 /** A bar's width in 5% steps (classes, since the page's CSP allows no style attributes). */
@@ -85,21 +130,27 @@ export class GatherApp {
   private rejoin = false;
   private edit = false;
   private letGo = false;
+  /** What a let-go or leave just did, for the done panel (worked out from the views before and after the call). */
+  private gave: { title: string; line: string } | null = null;
   /** Drafts filled from the server once per seat, so "Change my answer" starts from what was sent. */
   private filled = '';
   private jd: Draft = { name: '', pin: '', plus: 0, food: [], otherOn: false, other: '', note: '', order: [] };
   private bd: BackDraft = { name: '', pin: '', code: '', newPin: '', reset: false };
   private problem: Problem | null = null;
   private busy = '';
+  /** rsvp-names-switch: what the last "Show my name" tap said, for the rest of this visit. */
+  private namesSaid: { ok: boolean; text: string } | null = null;
   /** The row a rank move just swapped, for the 160 ms slide. */
   private moved: { opt: number; dir: 'up' | 'down' } | null = null;
   /** "Moved up" stays ink New for this page load, after `seen` clears it on the box. */
   private freshMove = false;
   private seenSent = false;
   private noticesSeen = false;
+  private ballots: Ballots;
 
   constructor(root: HTMLElement, private env: GatherEnv, readonly code: string) {
     this.root = root;
+    this.ballots = new Ballots(env.store, code, env.random ?? ((b) => globalThis.crypto.getRandomValues(b)));
     this.api = new Api<GatherView>(env, code, gatherFrom);
     this.live = new Live<GatherView>(env, this.api, {
       view: (v) => this.show(v),
@@ -174,10 +225,20 @@ export class GatherApp {
     const s = m.slot ?? m.waiting?.slot;
     if (s !== undefined) d.slot = s;
     d.note = m.note ?? '';
-    if (m.ballot) {
-      d.order = m.ballot.slice();
-      d.pick = m.ballot[0];
+    const order = this.myOrder(v);
+    if (order) {
+      d.order = order.slice();
+      d.pick = order[0];
     }
+  }
+
+  /** The order this guest sent: an older vote's box still shows it back; a new one is on the phone that sent it only. */
+  private myOrder(v: GatherView): number[] | undefined {
+    const b = v.facts.ballot;
+    if (v.mine?.ballot) return v.mine.ballot;
+    if (!v.seat || !b || !v.mine?.voted) return undefined;
+    const order = this.ballots.mine(v.seat.id, b.revotes)?.filter((o) => b.options.some((x) => x.option === o));
+    return order?.length ? order : undefined;
   }
 
   private afterShow(v: GatherView): void {
@@ -283,19 +344,22 @@ export class GatherApp {
     return this.view?.facts.host_name ?? 'the host';
   }
 
-  screenNow(): Screen | 'away' | 'removed' | 'missing' | 'loading' {
+  screenNow(): Screen | 'let-go' | 'away' | 'removed' | 'missing' | 'loading' {
     if (this.gone) return this.gone;
     if (this.away) return 'away';
     const v = this.view;
     if (!v) return 'loading';
-    return screenOf(v, { rejoin: this.rejoin, edit: this.edit });
+    const scr = screenOf(v, { rejoin: this.rejoin, edit: this.edit });
+    // After "Yes, let it go" the guest sees what happened, not the empty form, until they ask for the form.
+    if (scr === 'join' && this.gave && v.seat && !holds(v)) return 'let-go';
+    return scr;
   }
 
   /** Draws the screen when something it shows changed. Typing never redraws; focus and caret survive a redraw. */
   paint(force = false): void {
     const scr = this.screenNow();
     const d = this.jd;
-    const sig = JSON.stringify([scr, this.view, this.problem, this.busy, this.bd.reset, this.letGo, this.freshMove, this.away?.tries, d.answer, d.plus, d.food, d.otherOn, d.slot, d.pick, d.order]);
+    const sig = JSON.stringify([scr, this.view, this.problem, this.busy, this.bd.reset, this.letGo, this.gave, this.freshMove, this.away?.tries, d.answer, d.plus, d.food, d.otherOn, d.slot, d.pick, d.order]);
     if (!force && sig === this.sig) return;
     this.sig = sig;
     const active = document.activeElement as HTMLInputElement | null;
@@ -329,6 +393,8 @@ export class GatherApp {
         return this.awayScreen();
       case 'join':
         return this.form(v!);
+      case 'let-go':
+        return this.letGoDone(v!);
       case 'rejoin':
         return this.back(v!);
       case 'in':
@@ -350,7 +416,7 @@ export class GatherApp {
     const v = this.view;
     let right = '';
     if (v && ['join', 'rejoin'].includes(scr) && v.facts.phase === 'open' && v.facts.closes_at) right = `closes ${closesShort(v.facts.closes_at)}`;
-    else if (v?.seat && ['in', 'waiting', 'moved', 'voted'].includes(scr)) right = v.seat.name;
+    else if (v?.seat && ['in', 'waiting', 'moved', 'voted', 'let-go'].includes(scr)) right = v.seat.name;
     else if (v && scr === 'result') right = 'Voting closed';
     return h('header', { class: 'bar' }, tally(28), h('b', null, v?.title ?? ''), h('span', { class: 'sp' }), h('span', { class: 'muted tab', 'data-bar': '' }, right));
   }
@@ -434,7 +500,61 @@ export class GatherApp {
   }
 
   private whoSeesLine(v: GatherView): HTMLElement {
-    return h('div', { class: 'whosees', 'data-whosees': '' }, gaIcon('eye'), h('span', null, whoSees(v.facts).map(([who, what], i) => [i ? ' ' : '', h('b', null, who), what])));
+    return h('div', { class: 'whosees', 'data-whosees': '' }, gaIcon('eye'), h('span', null, whoSees(v.facts, v.names_notice).map(([who, what], i) => [i ? ' ' : '', h('b', null, who), what])));
+  }
+
+  /**
+   * rsvp-names-switch (Mira, copy-check.md 4): the host turned names on after this guest answered. One quiet line in
+   * the who-sees style with "Show my name", never a warning; after a tap, "Your name shows now." for this visit, or
+   * the server's own words when it didn't work.
+   */
+  private namesNote(v: GatherView, closed = false): Kid {
+    const said = this.namesSaid;
+    if (v.names_notice) {
+      const busy = this.busy === 'names';
+      const btn = h('button', { type: 'button', class: 'gbtn ghost', 'data-show-name': '', disabled: busy ? true : null, 'aria-busy': busy ? 'true' : null }, busy ? h('span', { class: 'spin', 'aria-hidden': 'true' }) : null, 'Show my name') as HTMLButtonElement;
+      btn.addEventListener('click', () => void this.showMyName());
+      // Closed (Mira, guest-design-check.md 1): the server only takes seen and show_my_name now, so the sentence ends
+      // at the button.
+      const what = closed ? '' : v.facts.face === 'signup' ? ' or change your sign-up' : ' or answer again';
+      return h(
+        'div',
+        { class: 'whosees namesnote', 'data-names-notice': '' },
+        gaIcon('eye'),
+        h('span', null, `${cap(this.host())} now shows names here. Yours stays hidden until you tap Show my name${what}.`, said && !said.ok ? h('span', { class: 'err', role: 'alert', 'data-names-said': '' }, ` ${said.text}`) : null),
+        btn,
+      );
+    }
+    if (!said) return null;
+    return h('p', { class: 'soft fine center', role: 'status', 'aria-live': 'polite', tabindex: '-1', 'data-names-said': '' }, said.text);
+  }
+
+  private async showMyName(): Promise<void> {
+    if (this.busy) return;
+    this.busy = 'names';
+    this.namesSaid = null;
+    this.paint(true);
+    const r = await this.api.act('show_my_name', {});
+    this.busy = '';
+    if (r.ok) {
+      this.namesSaid = { ok: true, text: 'Your name shows now.' };
+      // namesSaid is not in paint's signature, so the redraw is forced.
+      if (r.view) this.show(r.view);
+      this.paint(true);
+      this.root.querySelector<HTMLElement>('[data-names-said]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (r.status === 410 || r.error === 'ended') return void this.onGone(410, 'ended');
+    const net = r.status === 0 || r.status >= 500;
+    this.namesSaid = { ok: false, text: net ? `Couldn't reach ${poss(this.host())} computer. Try again.` : (r.message ?? "That didn't work. Try again.") };
+    // The host turned names off before the tap landed (409): the fresh view drops the notice, and the server's
+    // sentence stays in its place.
+    if (r.status === 409) {
+      const s = await this.api.state();
+      if (s.ok && s.view) this.show(s.view);
+    }
+    this.paint(true);
+    this.root.querySelector<HTMLElement>('[data-show-name], [data-names-said]')?.focus({ preventScroll: true });
   }
 
   /** The fact tiles of an RSVP (G1): the event's day and time, and the price, as the host typed it. */
@@ -443,10 +563,10 @@ export class GatherApp {
     const tiles: [string, string][] = [];
     const ev = f.event_at ? new Date(f.event_at) : null;
     if (ev && !Number.isNaN(ev.getTime())) {
-      tiles.push([ev.toLocaleDateString('en-US', { weekday: 'long' }), ev.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })]);
+      tiles.push([ev.toLocaleDateString(undefined, { weekday: 'long' }), ev.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })]);
       tiles.push(['Time', clock(f.event_at!)]);
     } else if (f.when) tiles.push(['When', f.when]);
-    if (f.price) tiles.push(['Each', f.price]);
+    if (f.price) tiles.push(['Each', eachPrice(f.price)]);
     if (!tiles.length) return null;
     return h('div', { class: 'facts' }, tiles.map(([k, val]) => h('div', { class: 'fact' }, h('small', null, k), h('b', null, val))));
   }
@@ -498,11 +618,15 @@ export class GatherApp {
       nameBlock,
       choice,
       this.whoSeesLine(v),
+      seated ? this.namesNote(v) : null,
       pinBlock,
       this.problemBox(),
       btn,
+      // Only an answer the server still holds can be kept (after a let-go there is none).
       seated
-        ? h('p', { class: 'center' }, this.linkButton('Keep my answer as it was', () => this.cancelEdit(), 'cancel'))
+        ? holds(v)
+          ? h('p', { class: 'center' }, this.linkButton('Keep my answer as it was', () => this.cancelEdit(), 'cancel'))
+          : null
         : h('p', { class: 'center' }, this.linkButton("I've joined before", () => this.goRejoin(), 'to-rejoin')),
     );
     form.addEventListener('submit', (e) => {
@@ -633,8 +757,9 @@ export class GatherApp {
       let line: string;
       if (mineHere) line = "You're in this one";
       else if (mine?.waiting?.slot === s.slot) line = `You're ${nth(mine.waiting.position)} in line`;
-      else if (s.full && !f.waiting_list) line = ['Full', ...names].join(' · ');
-      else if (s.full) line = [s.waiting === 0 ? "Full: you'd be 1st in line" : `Full · ${fmt(s.waiting)} waiting`, ...(names.length ? [names.join(', ')] : [])].join(' · ');
+      // The people in the slot come first, so the waiting count never reads as their names (m7).
+      else if (s.full && !f.waiting_list) line = [...(names.length ? [names.join(', ')] : []), 'Full'].join(' · ');
+      else if (s.full) line = [...(names.length ? [names.join(', ')] : []), s.waiting === 0 ? "Full: you'd be 1st in line" : `Full · ${fmt(s.waiting)} waiting`].join(' · ');
       else line = names.length ? names.join(', ') : s.filled === 0 ? 'Nobody yet' : '';
       const closed = s.full && !f.waiting_list && !mineHere;
       const pips = s.cap <= 12 ? h('span', { class: 'pips', 'aria-hidden': 'true' }, Array.from({ length: s.cap }, (_, i) => h('i', { class: i < s.filled ? 'on' : '' }))) : null;
@@ -784,7 +909,8 @@ export class GatherApp {
     const d = this.jd;
     const f = v.facts;
     if (f.face === 'rsvp') {
-      const body: Record<string, unknown> = { answer: d.answer };
+      // Lin S1: the server names a guest after the switch only when the page they answered from showed names.
+      const body: Record<string, unknown> = { answer: d.answer, names: f.show_names };
       if (d.answer === 'yes' && f.max_plus_ones > 0) body.plus_ones = d.plus;
       if (d.answer === 'yes' && f.food_choices.length) {
         body.food = d.food.filter((x) => f.food_choices.includes(x));
@@ -793,11 +919,12 @@ export class GatherApp {
       return ['answer', body];
     }
     if (f.face === 'signup') {
-      const body: Record<string, unknown> = { slot: d.slot };
+      const body: Record<string, unknown> = { slot: d.slot, names: f.show_names };
       if (f.fields.includes('slot_note') && d.note.trim()) body.note = d.note.trim();
       return ['take', body];
     }
-    return ['vote', { ranking: f.ballot?.kind === 'ranked' ? d.order : [d.pick] }];
+    // The token keys the ballot on the box; only this phone has it (secret-ballot-open-phase).
+    return ['vote', { ranking: f.ballot?.kind === 'ranked' ? d.order.slice() : [d.pick], token: this.ballots.token(v.seat?.id ?? '') }];
   }
 
   async submit(): Promise<void> {
@@ -833,7 +960,10 @@ export class GatherApp {
     const a = await this.api.act(name, body);
     this.busy = '';
     if (a.ok) {
+      const seat = this.view?.seat?.id;
+      if (name === 'vote' && seat) this.ballots.sent(seat, this.view!.facts.ballot?.revotes ?? 0, body.ranking as number[]);
       this.edit = false;
+      this.gave = null;
       this.filled = '';
       if (a.view) this.show(a.view);
       else this.paint();
@@ -1003,7 +1133,7 @@ export class GatherApp {
       who = h(
         'div',
         null,
-        h('div', { class: 'lbl', id: 'lbl-who' }, "Who's coming ", v.counts ? h('small', null, `${fmt(v.counts.coming)} with plus-ones`) : null),
+        h('div', { class: 'lbl', id: 'lbl-who' }, "Who's coming ", v.counts ? h('small', null, comingLine(v.counts, { verb: false })) : null),
         yes.length
           ? h('ul', { class: 'who-grid', 'aria-labelledby': 'lbl-who' }, yes.map((p) => h('li', null, creature(p.avatar, 'sm'), h('div', { class: 'nm' }, p.name))))
           : h('p', { class: 'soft fine' }, 'Nobody has said yes yet.'),
@@ -1013,7 +1143,7 @@ export class GatherApp {
       who = h(
         'div',
         null,
-        h('div', { class: 'lbl' }, 'So far ', h('small', null, `${fmt(v.counts.coming)} coming with plus-ones`)),
+        h('div', { class: 'lbl' }, 'So far ', h('small', null, comingLine(v.counts))),
         h('div', { class: 'facts' }, ([['Yes', v.counts.yes], ['Maybe', v.counts.maybe], ['No', v.counts.no]] as [string, number][]).map(([k, n]) => h('div', { class: 'fact' }, h('small', null, k), h('b', null, fmt(n))))),
       );
     }
@@ -1033,6 +1163,7 @@ export class GatherApp {
         ? h('div', { class: 'notice plain paid', 'data-paid': '' }, icon('tick', 'pi'), h('span', null, `${cap(host)} marked you as `, h('b', null, 'paid'), shortDay(m.paid.at) ? ` · ${shortDay(m.paid.at)}` : '', h('span', { class: 'soft' }, ' · only you see this')))
         : null,
       who,
+      this.namesNote(v),
       this.ghost('Change my answer', () => this.goEdit(), 'change'),
       this.keep(v),
     );
@@ -1084,17 +1215,46 @@ export class GatherApp {
     if (this.busy) return;
     this.busy = 'let_go';
     this.paint();
-    const r = await this.api.act(this.view?.mine?.waiting ? 'leave' : 'let_go');
+    const before = this.view;
+    const r = await this.api.act(before?.mine?.waiting ? 'leave' : 'let_go');
     this.busy = '';
     this.letGo = false;
     if (r.ok) {
       this.jd.slot = undefined;
+      this.jd.note = '';
+      this.edit = false;
       this.freshMove = false;
+      this.gave = before ? letGoLines(before, r.view ?? undefined) : null;
       if (r.view) this.show(r.view);
       else this.paint();
       return;
     }
     this.failAct(r);
+  }
+
+  /** After a let-go or leave: what happened, and one way on. */
+  private letGoDone(v: GatherView): HTMLElement {
+    const g = this.gave!;
+    const again = h('button', { type: 'button', class: 'gbtn', 'data-again': '' }, 'Sign up for something else');
+    again.addEventListener('click', () => this.signUpAgain());
+    return h(
+      'div',
+      { class: 'body', 'data-let-go-done': '' },
+      h('div', { class: 'panel center you' }, creature(v.seat!.avatar, 'big'), h('h2', { tabindex: -1, 'data-autofocus': '' }, g.title)),
+      g.line ? h('div', { class: 'say', role: 'status' }, tally(36), h('div', { class: 'b' }, g.line)) : null,
+      again,
+      this.keep(v),
+    );
+  }
+
+  private signUpAgain(): void {
+    this.gave = null;
+    this.problem = null;
+    this.jd.slot = undefined;
+    this.jd.note = '';
+    this.paint();
+    window.scrollTo?.(0, 0);
+    this.root.querySelector<HTMLElement>('input[name="slot"]')?.focus();
   }
 
   private slotIn(v: GatherView, moved: boolean): HTMLElement {
@@ -1118,6 +1278,7 @@ export class GatherApp {
       ),
       this.say('finished', line),
       s.people ? h('div', null, h('div', { class: 'lbl' }, s.name, ' ', h('small', null, `${fmt(s.filled)} of ${fmt(s.cap)}`)), this.glist(s, seat.id)) : null,
+      this.namesNote(v),
       this.ghost('Change my slot', () => this.goEdit(), 'change'),
       this.letGoBlock(s, false),
       this.keep(v),
@@ -1143,6 +1304,7 @@ export class GatherApp {
       ),
       this.say(undefined, `If someone in ${s.name} drops out, you move up on your own and this page tells you. Nothing to do until then.`),
       s.people ? h('div', null, h('div', { class: 'lbl' }, s.name), this.glist(s, v.seat!.id)) : null,
+      this.namesNote(v),
       this.ghost('Pick another slot instead', () => this.goEdit(), 'change'),
       room.length ? h('p', { class: 'soft center fine' }, `${and(room)} still ${room.length === 1 ? 'has' : 'have'} room.`) : null,
       this.letGoBlock(s, true),
@@ -1176,11 +1338,10 @@ export class GatherApp {
   }
 
   private voted(v: GatherView): HTMLElement {
-    const m = v.mine!;
     const f = v.facts;
     const ranked = f.ballot?.kind === 'ranked';
     const name = (o: number) => f.ballot?.options.find((x) => x.option === o)?.name ?? '';
-    const mine = m.ballot ?? [];
+    const mine = this.myOrder(v) ?? [];
     const live = v.live && v.live.length ? v.live : null;
     return h(
       'div',
@@ -1189,7 +1350,10 @@ export class GatherApp {
         'div',
         { class: 'panel' },
         h('h2', null, `Your vote is in, ${v.seat!.name}`),
-        mine.length ? h('div', { class: 'soft sum', 'data-ballot': '' }, ranked ? mine.map((o, i) => `${i + 1} ${name(o)}`).join(' · ') : name(mine[0])) : null,
+        mine.length
+          ? h('div', { class: 'soft sum', 'data-ballot': '' }, ranked ? mine.map((o, i) => `${i + 1} ${name(o)}`).join(' · ') : name(mine[0]))
+          : // Voted on another phone (or this one forgot): the box can't show it, so nobody else can either.
+            h('div', { class: 'soft sum', 'data-secret': '' }, "It's secret, so only the phone you voted on can show or change it."),
       ),
       live
         ? h(
@@ -1206,7 +1370,7 @@ export class GatherApp {
           : 'The count is final when voting closes.',
       ),
       f.closes_at ? h('div', { class: 'closes' }, h('div', { class: 'lbl' }, 'Closes ', h('small', null, at(f.closes_at)))) : null,
-      this.ghost('Change my vote', () => this.goEdit(), 'change'),
+      mine.length ? this.ghost('Change my vote', () => this.goEdit(), 'change') : null,
       this.keep(v),
     );
   }
@@ -1263,7 +1427,8 @@ export class GatherApp {
                   'li',
                   null,
                   `Round ${x.round}: ${x.counts.map((c) => `${c.name} ${fmt(c.votes)}`).join(' · ')}.`,
-                  drop.length ? ` ${and(drop)} ${drop.length === 1 ? 'drops' : 'drop'} out.` : '',
+                  // vote-ties-and-members (m9): 2+ out in one round only happens on a tie for last
+                  drop.length ? ` ${and(drop)} ${drop.length === 1 ? 'drops out' : `tied for last, so ${drop.length === 2 ? 'both' : 'all'} drop out`}.` : '',
                   x.exhausted ? ` ${fmt(x.exhausted)} ${x.exhausted === 1 ? 'ballot had' : 'ballots had'} no choice left.` : '',
                 );
               }),
@@ -1294,7 +1459,7 @@ export class GatherApp {
       back = this.ghost('See my answer', () => this.goRejoin(), 'to-rejoin');
     }
     const mine = v.mine?.answer ? h('p', { class: 'soft' }, 'Your answer: ', h('b', null, WORD[v.mine.answer])) : null;
-    return this.message(tally(96, 'finished'), title, lead, this.gone_(v), mine, back);
+    return this.message(tally(96, 'finished'), title, lead, this.gone_(v), mine, this.namesNote(v, true), back);
   }
 
   // ---------- Host asleep (pa10a's G9) ----------

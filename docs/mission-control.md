@@ -1406,6 +1406,13 @@ is `memory_add` with a subject; shared scope is `proposed`, needs the person, an
 that read outside text; `check_id` only for a check on one of the bot's own tasks), `fact_get {id}`
 (a note id or fact id), `fact_search {q}` (≤20 facts it can see), `task_cite_fact {task_id, fact_id}`,
 `fact_dispute {fact_id, other_id, why}`.
+What a bot can see (`bot_may_see`, used by `fact_get`, `fact_search`, `task_cite_fact`, `fact_dispute` and
+`based_on`): its own notes in any live status, and its teams' and space's facts, except that a team or
+space fact still `proposed` is seen only by the bot that proposed it (`author_kwant_id`) until the person
+accepts it. Proposing one notifies the person (`fact_proposed`, title "{bot}: wants your team to know" for a team fact and "{bot}: wants everyone to
+know" for a space fact, the statement as the body, masked and clipped at a word to 160 chars), and the bot
+is told "The person has been told; other bots use it once the person confirms. Until then only you see it." The dispute scans still compare against
+proposed shared facts (conflict detection), and a fact they mark `disputed` is visible with its label.
 
 **Routes** (person only, like the rest of `/api/facts`; 409 `the Truth Ledger isn't on` unless `on`;
 POSTs take an optional `Idempotency-Key`):

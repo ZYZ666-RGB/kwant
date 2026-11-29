@@ -35,18 +35,20 @@ test('on a phone the ghost row does not wrap and the smart actions get their own
   assert.match(css, /\[data-smart-row\]:has\(> \[data-smart-actions\]:empty\) \{\s*display: none;/);
 });
 
-test('on a phone "From this reply" is quiet text; desktop evidenceClass is unchanged', () => {
-  const phoneRule = css.match(/@media \(max-width: 767px\) and \(pointer: coarse\) \{\s*\[data-smart-row\] \[data-evidence\] \{([^}]*)\}/);
-  assert.ok(phoneRule, 'phone-only rule on the evidence span');
-  assert.match(phoneRule[1], /border-color: transparent/);
-  assert.match(phoneRule[1], /background: transparent/);
-  assert.equal(
-    m.evidenceClass,
-    'inline-flex items-center gap-1.5 min-h-9 min-w-0 max-w-full px-3 rounded-lg border border-hairline bg-white/[0.03] text-xs font-medium text-zinc-300 [&>svg]:text-muted',
-  );
+test('the source line ("From task checks") is a quiet caption at every width, not a chip', () => {
+  // no phone-only override any more: phone and desktop share evidenceClass
+  assert.doesNotMatch(css, /\[data-evidence\]/);
+  const cls = m.evidenceClass.split(' ');
+  for (const chip of ['border', 'border-hairline', 'rounded-lg', 'px-3', 'min-h-9', 'font-medium']) {
+    assert.ok(!cls.includes(chip), `no chip class ${chip}`);
+  }
+  assert.ok(!cls.some((c) => c.startsWith('bg-') || c.startsWith('hover:') || c.startsWith('active:')), 'no background or hover');
+  for (const quiet of ['text-zinc-500', 'font-normal', 'cursor-default', 'items-center', 'self-center', 'min-w-0', '[&>svg]:text-zinc-500']) {
+    assert.ok(cls.includes(quiet), `has ${quiet}`);
+  }
 });
 
-test('a 14 px avatar that needs you gets the 6 px dot, not the 7×7 plate; 24 px keeps the plate', () => {
+test('a 14 px avatar that needs you gets the 6 px dot, not the plate; 20-35 px get the 10 px glyph plate, 36 px the 7×7 plate', () => {
   const small = m.mark('needs_you', 14);
   assert.match(small, /data-mood-dot/);
   assert.match(small, /width:6px;height:6px/);
@@ -57,9 +59,10 @@ test('a 14 px avatar that needs you gets the 6 px dot, not the 7×7 plate; 24 px
   assert.equal(m.mark('thinking', 14), '');
   assert.equal(m.mark('failed', 19), '');
   const big = m.mark('needs_you', 24);
-  assert.match(big, /viewBox="0 0 7 7"/);
-  assert.match(big, /width="14" height="14"/);
+  assert.match(big, /viewBox="1 1 5 5"/);
+  assert.match(big, /width="10" height="10"/);
   assert.doesNotMatch(big, /data-mood-dot/);
-  assert.match(m.mark('needs_you', 20), /viewBox="0 0 7 7"/);
-  assert.match(read('src/components/ModernAvatar.tsx'), /<AvatarMoodMark mood=\{mood\} size=\{size\} \/>/);
+  assert.match(m.mark('needs_you', 20), /viewBox="1 1 5 5"/);
+  assert.match(m.mark('needs_you', 36), /viewBox="0 0 7 7" width="14" height="14"/);
+  assert.match(read('src/components/ModernAvatar.tsx'), /<AvatarMoodMark mood=\{shownMood\} size=\{size\} \/>/);
 });
