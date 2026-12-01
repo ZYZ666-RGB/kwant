@@ -27,6 +27,7 @@ const ROW_PAGES: Record<string, AppSettingsPage> = {
   'flight-school': 'bots',
   auditor: 'bots',
   'automation-discovery': 'bots',
+  'pocket-apps': 'bots',
   'spend-stop': 'usage',
   'claude-isolation': 'general',
 };
@@ -46,6 +47,7 @@ export type SpaceView =
   | { kind: 'parallel' }
   | { kind: 'dev' }
   | { kind: 'jar' }
+  | { kind: 'pocket' }
   | { kind: 'settings'; scope: 'space'; tab: SpaceSettingsTab; section?: AppsSection }
   | { kind: 'settings'; scope: 'app'; page?: AppSettingsPage };
 
@@ -62,6 +64,8 @@ export function viewSegment(v: SpaceView): string {
       return 'dev';
     case 'jar':
       return 'jar';
+    case 'pocket':
+      return 'pocket';
     case 'settings':
       if (v.scope === 'space') return `settings/${v.tab}`;
       return v.page && v.page !== 'general' ? `settings/app/${v.page}` : 'settings/app';
@@ -79,6 +83,7 @@ const LEGACY: Record<string, SpaceView> = {
   missions: { kind: 'board' },
   'parallel-universe': { kind: 'parallel' },
   'idea-jar': { kind: 'jar' },
+  'pocket-apps': { kind: 'pocket' },
   ideas: { kind: 'jar' },
   'app-settings': { kind: 'settings', scope: 'app', page: 'general' },
 };
@@ -108,6 +113,7 @@ export function parseView(segment: string): { view: SpaceView; legacy: boolean }
   if (head === 'parallel' && !sub) return { view: { kind: 'parallel' }, legacy: false };
   if (head === 'dev' && !sub) return { view: { kind: 'dev' }, legacy: false };
   if (head === 'jar' && !sub) return { view: { kind: 'jar' }, legacy: false };
+  if (head === 'pocket' && !sub) return { view: { kind: 'pocket' }, legacy: false };
   if (head === 'settings') {
     if (!sub) return { view: { kind: 'settings', scope: 'space', tab: 'general' }, legacy: true };
     if (sub === 'app' || sub === 'all') return { view: { kind: 'settings', scope: 'app', page: 'general' }, legacy: sub !== 'app' };

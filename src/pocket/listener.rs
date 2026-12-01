@@ -1,5 +1,6 @@
-//! The guest listener's supervisor. Every 5 s it reads the `pocket_apps` switch: on starts the
-//! guest port (main port + 1, or `KWNT_POCKET_PORT`), off stops it. While on it also sweeps
+//! The guest listener's supervisor. Every 5 s it reads the `pocket_apps` switch: on, with at least
+//! one pocket stored, starts the guest port (main port + 1, or `KWNT_POCKET_PORT`); off, or no
+//! pocket, stops it. While on it also sweeps
 //! expired pockets every minute (after pa7's reminders and results, `schedule::run_once`) and runs
 //! watched pockets' kit timers every second. While off it binds nothing and touches no pocket,
 //! except the once-a-minute scrub of stored states ([`super::SCRUBS`]: unlinking old votes). It
@@ -43,11 +44,22 @@ impl ListenerSlot {
 }
 
 /// Brings the listener (and the quick tunnel, and the Mac's keep-awake) in line with the
-/// switch. Returns whether pocket apps are on.
+/// switch and the stored pockets. Returns whether pocket apps are on.
+///
+/// pocket-default-on (0.10.0): the guest port listens only while the switch is on *and* a pocket
+/// of a kit it lets through is stored ([`super::any_live`]); with none it is closed, so a default
+/// install (switch on, no pockets) has no idle open port. [`super::create`] calls this at once, and
+/// the 5 s tick closes the port after the last pocket is deleted or swept. If the pockets can't be
+/// read, the port stays as it is until the next tick.
 pub async fn reconcile(state: &AppState) -> bool {
-    let on = super::enabled(&state.db).await;
+    let switch = super::switch(&state.db).await;
+    let on = switch.any();
     state.pocket.on.store(on, Ordering::SeqCst);
-    if on {
+    let listen = match super::any_live(&state.db, &switch).await {
+        Some(live) => live,
+        None => on && state.pocket.listener.addr().is_some(),
+    };
+    if listen {
         open(state).await;
     } else {
         state.pocket.tunnel.stop_all();

@@ -229,8 +229,8 @@ fn texts(view: &Value, coll: &str, field: &str) -> Vec<String> {
 #[tokio::test]
 async fn each_read_rule_gives_each_viewer_its_own_part_and_nothing_private_leaks() {
     let t = setup(true).await;
-    let addr = t.state.pocket.listener.addr().expect("the guest listener runs");
     let (code, host) = made(&t, spec()).await;
+    let addr = t.state.pocket.listener.addr().expect("the guest listener runs");
     let mut guests = Vec::new();
     for (i, name) in ["Ana", "Ben", "Cleo", "Dev"].iter().enumerate() {
         let (id, key) = joined(&t, &code, name).await;
@@ -462,10 +462,10 @@ async fn write_rules_overwrite_cap_refuse_server_and_check_row_refs() {
 #[tokio::test]
 async fn pushed_states_row_refs_into_mine_and_take_back_on_mine_leak_nothing() {
     let t = setup(true).await;
-    let addr = t.state.pocket.listener.addr().expect("the guest listener runs");
     let mut s = spec();
     s["collections"]["votes"] = json!({ "read": "everyone", "write": "guest_one", "fields": { "about": { "type": "row", "of": "guesses" } } });
     let (code, _host) = made(&t, s).await;
+    let addr = t.state.pocket.listener.addr().expect("the guest listener runs");
     let (_, a) = joined(&t, &code, "Ana").await;
     let (_, b) = joined(&t, &code, "Ben").await;
 

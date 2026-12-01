@@ -561,6 +561,7 @@ def footer(root, home_page=False):
     <nav aria-label="Product">
       <h2>Product</h2>
       <a href="{root}features.html">Features</a>
+      <a href="{root}pocket-apps.html">Pocket apps</a>
       <a href="{root}docs/quickstart.html">Quickstart</a>
       <a href="{root}docs/install.html">Install &amp; run</a>
       <a href="{root}docs/phone.html">On your phone</a>

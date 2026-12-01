@@ -25,7 +25,7 @@ const m = await loadBundled(`
   export { asksHere } from './src/askHere';
   export { needsYouRows } from './src/chatsTab';
   export { NeedsYouStrip } from './src/components/NeedsYouStrip';
-  export { keepAllowedOnce } from './src/approvals';
+  export { keepAllowedOnce, keepDenied } from './src/approvals';
 `);
 
 // App.tsx's handleResolveApproval, as written, made callable with App's pieces passed in.
@@ -34,7 +34,7 @@ const start = app.indexOf('const handleResolveApproval = async (');
 assert.ok(start > 0, 'App.tsx has handleResolveApproval');
 const end = app.indexOf('\n  };\n', start) + '\n  };\n'.length;
 const { code: handlerJs } = await transform(`${app.slice(start, end)}\n`, { loader: 'ts' });
-const DEPS = ['haptic', 'fetch', 'resolveBody', 'pushToast', 'pendingApprovals', 'dropApproval', 'lateAnswerText', 'refreshAwayCount', 'setClearedAsks', 'clearAnswered', 'console', 'setSettledApprovals', 'keepAllowedOnce'];
+const DEPS = ['haptic', 'fetch', 'resolveBody', 'pushToast', 'pendingApprovals', 'dropApproval', 'lateAnswerText', 'refreshAwayCount', 'setClearedAsks', 'clearAnswered', 'console', 'setSettledApprovals', 'keepAllowedOnce', 'keepDenied'];
 const makeHandler = new Function(...DEPS, `${handlerJs}\nreturn handleResolveApproval;`);
 
 const NOW = Date.parse('2026-11-21T03:30:00Z');
@@ -55,7 +55,7 @@ function rig(awayList, respond) {
   const fetch = async () => respond();
   const handler = makeHandler(() => {}, fetch, m.away.resolveBody, (t, b) => s.toasts.push([t, b]), s.cards,
     (id) => { s.cards = s.cards.filter((c) => c.id !== id); }, () => null, (ms) => s.refetches.push(ms), setClearedAsks, m.away.clearAnswered,
-    { error: () => {} }, setSettledApprovals, m.keepAllowedOnce);
+    { error: () => {} }, setSettledApprovals, m.keepAllowedOnce, m.keepDenied);
   // App.tsx: awayItems = awayList minus clearedAsks; the strip is asksHere(awayItems, here); the sidebar rows needsYouRows(awayItems, ...).
   const items = () => s.awayList.filter((i) => !s.cleared.has(i.id));
   s.asks = () => m.asksHere(items(), HERE);
@@ -153,19 +153,28 @@ test('31y: the clear is in the same update as dropApproval, before any await in 
   assert.equal(fn.split('clearAnswered(').length - 1, 1, 'only the answered/lapsed branch clears');
 });
 
-// 33a: the same handler keeps "✓ You allowed once" in the chat after a successful Allow once, and nothing else.
-test('33a: only a successful allow_once keeps the card as an app line', async () => {
+// 33a: the same handler keeps "✓ You allowed once" in the chat after a successful Allow once; deny-row-stays: and
+// "✕ You said no" after a successful Deny, with the Say-why words as sent. Always allow and failed sends keep nothing.
+test('33a + deny-row-stays: a successful allow_once or deny keeps the card as an app line', async () => {
   const ok = rig([approval('ap1')], () => json(200, { status: 'resolved' }));
   await ok.answer('allow_once');
-  assert.deepEqual(ok.settled.map((c) => [c.id, c.via]), [['ap1', 'app']]);
-  for (const decision of ['always_allow', 'deny']) {
+  assert.deepEqual(ok.settled.map((c) => [c.id, c.via, c.denied]), [['ap1', 'app', undefined]]);
+  const no = rig([approval('ap1')], () => json(200, { status: 'resolved' }));
+  await no.answer('deny', { reason: '  Don\'t pay anything yet.  ' });
+  assert.deepEqual(no.settled.map((c) => [c.id, c.via, c.denied]), [['ap1', 'app', { reason: "Don't pay anything yet." }]]);
+  const plain = rig([approval('ap1')], () => json(200, { status: 'resolved' }));
+  await plain.answer('deny');
+  assert.deepEqual(plain.settled.map((c) => c.denied), [{ reason: null }]);
+  for (const decision of ['always_allow']) {
     const s = rig([approval('ap1')], () => json(200, { status: 'resolved' }));
     await s.answer(decision);
     assert.deepEqual(s.settled, [], decision);
   }
   for (const status of [409, 404, 500]) {
-    const s = rig([approval('ap1')], () => json(status, {}));
-    await s.answer('allow_once');
-    assert.deepEqual(s.settled, [], `HTTP ${status}`);
+    for (const decision of ['allow_once', 'deny']) {
+      const s = rig([approval('ap1')], () => json(status, {}));
+      await s.answer(decision, { reason: 'no' });
+      assert.deepEqual(s.settled, [], `HTTP ${status} ${decision}`);
+    }
   }
 });

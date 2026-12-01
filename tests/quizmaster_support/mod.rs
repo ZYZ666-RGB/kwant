@@ -68,6 +68,16 @@ pub struct Env {
 }
 
 pub async fn setup(pockets_on: bool) -> Env {
+    setup_with(Some(if pockets_on { "on" } else { "off" })).await
+}
+
+/// pocket-default-on: a kwant that never stored `pocket_apps` (a new install, or one upgraded
+/// from before 0.10.0 that never touched it).
+pub async fn setup_default() -> Env {
+    setup_with(None).await
+}
+
+async fn setup_with(pocket_apps: Option<&str>) -> Env {
     let tmp = tempdir().unwrap();
     let db = Database::init(tmp.path()).await.unwrap();
     let config = Config { data_dir: tmp.path().to_path_buf(), ..Config::default() };
@@ -78,8 +88,9 @@ pub async fn setup(pockets_on: bool) -> Env {
         PermissionBroker::new(),
         LayaRouter::new(config.laya_url.clone()),
     );
-    if pockets_on {
-        state.db.set_setting(quizmaster_tools::SETTING, "on").await.unwrap();
+    // pocket-default-on: a missing switch is on, so `setup(false)` stores "off", not nothing
+    if let Some(v) = pocket_apps {
+        state.db.set_setting(quizmaster_tools::SETTING, v).await.unwrap();
     }
     let kwants = state.db.list_kwants(&SpaceId::default_space()).await.unwrap();
     Env { app: create_router(state.clone()), bot: kwants[0].clone(), other: kwants[1].clone(), state, _tmp: tmp }

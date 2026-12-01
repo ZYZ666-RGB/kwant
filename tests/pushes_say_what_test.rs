@@ -277,7 +277,9 @@ async fn a_blocked_teammate_result_says_blocked() {
 }
 
 /// "Researcher has a question · Open the chat to answer." made the person unlock and open kwant
-/// to see a one-tap €20 / €30 / No limit.
+/// to see a one-tap €20 / €30 / No limit. question-push-choices-first: a collapsed row shows about
+/// one line, so the title says what is asked and the body leads with the choices; a question the
+/// title shows whole isn't said again (Mira's C1).
 #[tokio::test]
 async fn a_question_push_carries_the_question() {
     let mut env = setup().await;
@@ -288,11 +290,12 @@ async fn a_question_push_carries_the_question() {
     assert!(asked.is_some());
     assert_eq!(
         env.notes_until("question_asked").await.pop().unwrap(),
-        note("question_asked", "Researcher has a question", "How much a night for the hotel? · €20 / €30 / No limit")
+        note("question_asked", "Researcher asks: How much a night for the hotel?", "€20 / €30 / No limit")
     );
-    // Without choices: the question alone
+    // Without choices, the title says it all: the body says where to answer
     let wid = env.kwant_id("Writer").await;
     let place = QuestionPlace { kwant_id: wid.clone(), direct_kwant_id: Some(wid), ..QuestionPlace::default() };
     questions::ask_without_waiter(&env.state, &place, "Writer", "Which city should I start with?", &[], QuestionReason::default()).await;
-    assert_eq!(env.notes_until("question_asked").await.pop().unwrap().body, "Which city should I start with?");
+    let n = env.notes_until("question_asked").await.pop().unwrap();
+    assert_eq!((n.title.as_str(), n.body.as_str()), ("Writer asks: Which city should I start with?", "Open the chat to answer."));
 }

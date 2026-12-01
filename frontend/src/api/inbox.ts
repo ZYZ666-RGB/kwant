@@ -160,6 +160,19 @@ export type DoneSource =
   | { kind: 'team_job'; delegation_id: string | null }
   | { kind: 'pocket'; code: string; kwant_id: string; message_id: string | null; channel_id: string | null; thread_id: string | null };
 
+/**
+ * done-rows-fold-handoffs: a team job's finished hand-off, folded into the team job's row instead of a Done row of
+ * its own. The same title, time and link that row had; `link.thread_id` is the hand-off's thread.
+ */
+export interface FoldedHandoff {
+  delegation_id: string;
+  kwant_id: string;
+  kwant_name: string;
+  title: string;
+  timestamp: string;
+  link: { thread_id: string | null; channel_id: string | null; direct_kwant_id: string | null };
+}
+
 /** A bot named in a team job. */
 export interface TeamMember {
   kwant_id: string;
@@ -188,13 +201,16 @@ export interface DoneFields {
   /** Team jobs only: who led it and whom it handed work to. */
   lead?: TeamMember;
   members?: TeamMember[];
+  /** Team jobs only (done-rows-fold-handoffs): its finished hand-offs, which have no Done row of their own. */
+  folded?: FoldedHandoff[];
   /**
    * 0.9.8 done-check (Vega #566): whether anything checked this done item, and how. Optional: an older server
    * sends none and the Inbox draws no check box. Read it through doneCheck.knownChecked.
    */
   checked?: Checked | null;
   /** pa4c pocket items: how many played and when it ended; the winning team or null. */
-  meta?: { players?: number | null; ended_at?: string | null } | null;
+  /** queue-end-summary: `summary` is a kit's own Done line (the queue's), sent instead of `players`. */
+  meta?: { players?: number | null; summary?: string | null; ended_at?: string | null } | null;
   winner?: { name: string; points: number } | null;
   /** party-card-and-results: a Photo Wall's Needs-you row (kind pocket_wall), one per wall: its code, how many wait and the oldest. */
   pocket_code?: string;

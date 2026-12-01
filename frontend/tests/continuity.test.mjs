@@ -242,12 +242,28 @@ test('monthly and cron schedules in plain words', () => {
   assert.equal(c.describeSchedule({ type: 'lunar' }), 'Unknown schedule');
 });
 
-test('memory tab lists pinned notes first, then newest first', () => {
+test('memory tab lists pinned notes first, then last changed first', () => {
   const m = (id, pinned) => ({ id, text: id, source: 'agent', pinned, created_at: '', updated_at: '' });
   const order = c.memoriesForDisplay([m('a', false), m('b', true), m('c', false), m('d', true)]).map((x) => x.id);
-  assert.deepEqual(order, ['d', 'b', 'c', 'a']);
+  assert.deepEqual(order, ['d', 'b', 'c', 'a'], 'no dates: the newest made first, as before');
+  // memory-panel-find: an edit brings an old note to the top of its group; ties go by when it was made.
+  const at = (id, created, updated, pinned = false) => ({ id, text: id, source: 'user', pinned, created_at: `2026-11-${created}T09:00:00Z`, updated_at: `2026-11-${updated}T09:00:00Z` });
+  const dated = [at('flour', '01', '28'), at('oven', '02', '02'), at('pin-old', '03', '03', true), at('hours', '05', '05'), at('pin-new', '06', '06', true), at('tie', '04', '05')];
+  assert.deepEqual(c.memoriesForDisplay(dated).map((x) => x.id), ['pin-new', 'pin-old', 'flour', 'hours', 'tie', 'oven']);
   assert.deepEqual(c.memoriesForDisplay([m('x', undefined)]).map((x) => x.id), ['x'], 'older servers send no pinned field');
   assert.equal(c.MAX_PINNED, 10);
+});
+
+test('findMemories: case-, accent- and space-insensitive; empty keeps all, in order', () => {
+  const m = (id, text) => ({ id, text, source: 'user', created_at: '', updated_at: '' });
+  const list = [m('a', 'Flour supplier: Mill & Co'), m('b', 'Café opens at 7'), m('c', 'Sam   prefers oat milk')];
+  assert.deepEqual(c.findMemories(list, 'MILL').map((x) => x.id), ['a']);
+  assert.deepEqual(c.findMemories(list, 'cafe').map((x) => x.id), ['b']);
+  assert.deepEqual(c.findMemories(list, 'prefers  OAT').map((x) => x.id), ['c']);
+  assert.deepEqual(c.findMemories(list, 'mil').map((x) => x.id), ['a', 'c']);
+  assert.deepEqual(c.findMemories(list, '   ').map((x) => x.id), ['a', 'b', 'c']);
+  assert.deepEqual(c.findMemories(list, 'zebra'), []);
+  assert.equal(c.MEMORY_FIND_FROM, 8);
 });
 
 // Routines setup D, E, F (0.9.9)

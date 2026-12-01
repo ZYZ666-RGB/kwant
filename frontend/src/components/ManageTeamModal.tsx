@@ -10,6 +10,9 @@ import { teamNameToSave } from '../teamChannel';
 import { TeamRepoDevLine } from './TeamRepoDevLine';
 import { useEscapeLayer } from '../escape';
 import { SuggestMembersButton } from './ReadyTeamsEntry';
+import { TeamFrameworkRow } from './FrameworkSettings';
+import { isCodingTeam } from '../frameworks';
+import { useDevModeOn } from './DevModeSwitch';
 
 /** The workspace tab a team opens on: its own folder or repo, else (A8, no workspace yet) Git Repo for "Pick a repo",
  *  Local Folder for "Pick a folder", or Default. */
@@ -73,6 +76,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
   onDeleteTeam,
   focusWorkspace = false,
 }) => {
+  const devModeOn = useDevModeOn();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [instructions, setInstructions] = useState('');
@@ -335,6 +339,9 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
             hint="Pinned for every bot in this team, before each turn. Leave empty to unpin."
             rows={4}
           />
+
+          {/* df6a ("Other places"): the coding team's Framework, the same sheet as Settings › This space. */}
+          {team && devModeOn && isCodingTeam(team) && <TeamFrameworkRow team={team} bots={kwants} onSheet={setSheetOpen} />}
 
           {/* Team Workspace */}
           <div ref={wsRef} data-team-workspace>

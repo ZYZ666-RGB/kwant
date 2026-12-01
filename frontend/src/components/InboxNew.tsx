@@ -29,14 +29,14 @@ import { ModernApprovalCard } from './ModernApprovalCard';
 import { ReviewDone, VERDICT_STYLE } from './ReviewItemStub';
 import { ReviewItemView } from './ReviewItemView';
 import { type DoneApi, type DoneDetailData, type MessageTarget, DoneChipsAndCheck, DoneItemView, DoneSections, defaultDoneApi, useDoneDetail } from './DoneDetail';
-import { DONE_EMPTY, DONE_FOOTER, changedState, doneTitle, isDoneGroup, isRoutineItem, isUnread, metaLine, rowKicker, sectionItems, teamSize, unreadLine } from '../doneAway';
+import { DONE_EMPTY, DONE_FOOTER, changedState, doneTitle, foldedLine, isDoneGroup, isRoutineItem, isUnread, metaLine, rowKicker, sectionItems, teamSize, unreadLine } from '../doneAway';
 import { knownChecked, listsCriteria } from '../doneCheck';
 import { CheckMarker, DoneCheck } from './DoneCheck';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { approvalFromAway, awayTitle, lateAnswerText } from '../approvals';
 import { type HumanStep, toolsFixOf } from '../humanSteps';
-import { ApprovalDecision, AwayItem, awayApi, failureNotice, resolveFromList, awaySummary, itemLabel, questionJob, stoppedAction, windowLabel } from '../away';
-import { InboxGroup, InboxItem, ReviewItem, isBeingChecked, isReview, pendingHeld, reviewWord, wallNext } from '../api/inbox';
+import { ApprovalDecision, AwayItem, awayApi, failureNotice, resolveFromList, awaySummary, itemLabel, questionJob, stoppedAction, windowLabel, handOffRetryTask, handOffRetryError, handOffRetryFinal, HAND_OFF_RETRY_HINT } from '../away';
+import { type FoldedHandoff, InboxGroup, InboxItem, ReviewItem, isBeingChecked, isReview, pendingHeld, reviewWord, wallNext } from '../api/inbox';
 import { pocketApi, wallPhotoUrl } from '../pocketApi';
 import {
   BatchRow,
@@ -243,10 +243,17 @@ interface RowProps {
   onOpenTools?: (serverId: string | null, serverName: string | null) => void;
   /** Open steps by id, for a Tools step whose item doesn't carry the marker itself. */
   steps?: Record<string, HumanStep>;
+  /** failed-handoff-retry: Retry on a failed hand-off that names its board task (the result goes back to the lead). */
+  onRetryTask?: (i: InboxItem, taskId: string) => void;
+  /** That Retry's outcome on this row: sent (until the row leaves the list) or the error line. */
+  retried?: { sent: true } | { error: string; final?: boolean } | null;
 }
 
-/** pa4c: a finished quiz's Done meta, "24 players". The end time sits on the row's top line, like every Done row. */
+/** pa4c: a finished quiz's Done meta, "24 players". The end time sits on the row's top line, like every Done row.
+ * queue-end-summary: a kit's own line wins when the server sends one ("1 day · 3 served · average 1 min"). */
 export function pocketMeta(i: Pick<InboxItem, 'meta'>): string {
+  const line = i.meta?.summary;
+  if (typeof line === 'string' && line.trim()) return line.trim();
   const n = i.meta?.players;
   return typeof n === 'number' ? `${n} ${n === 1 ? 'player' : 'players'}` : '';
 }
@@ -321,13 +328,18 @@ const PocketRow: React.FC<{ item: InboxItem; selected: boolean; focusable: boole
 
 const QueueRow: React.FC<RowProps> = (props) => (props.item.kind === 'pocket' ? <PocketRow item={props.item} selected={props.selected} focusable={props.focusable} onPick={props.onPick} /> : <AnyRow {...props} />);
 
-const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy, onPick, onAnswer, onResolve, onRetry, onRunAgain, onWall, doneSummary, place, onOpenConnections, onOpenTools, steps }) => {
+const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy, onPick, onAnswer, onResolve, onRetry, onRunAgain, onWall, doneSummary, place, onOpenConnections, onOpenTools, steps, onRetryTask, retried }) => {
   // 0.9.55 (#1262): a step fixed in Tools › MCP servers says so, from the item or else from the step's own record
   const stepId = raw.kind === 'stopped' ? (raw as AwayItem).human_step_id : null;
   const toolsFix = stepId ? toolsFixOf(raw as AwayItem) ?? toolsFixOf(steps?.[stepId]) : null;
   const item: InboxItem = toolsFix && (raw as AwayItem).fix_in !== 'tools' ? ({ ...raw, fix_in: 'tools', tools_server: toolsFix.server, tools_server_id: toolsFix.serverId } as InboxItem) : raw;
   const stopped = isReview(item) ? null : stoppedAction(item as AwayItem);
   const runId = isReview(item) || !onRunAgain ? null : runAgainId(item as AwayItem);
+  const handOffTask = isReview(item) || !onRetryTask ? null : handOffRetryTask(item as AwayItem);
+  const sentAgain = !!retried && 'sent' in retried;
+  const retryError = retried && 'error' in retried ? retried.error : null;
+  // A 409 or 404 can only repeat itself, so the row keeps the line and drops the button.
+  const retryFinal = !!retried && 'error' in retried && !!retried.final;
   const review = isReview(item) ? item : null;
   const title = rowTitle(item);
   // The server decides one_tap; an item with no verdict (Not checked yet, Being checked) never gets inline Approve.
@@ -463,6 +475,32 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
             <RotateCcw size={12} aria-hidden="true" />
             Retry
           </button>
+        </div>
+      )}
+
+      {handOffTask && onRetryTask && (
+        <div className="px-3 pb-3 pl-[54px]" data-handoff-retry-wrap={item.id}>
+          {!retryFinal && (
+            <button
+              type="button"
+              disabled={disabled || sentAgain}
+              aria-describedby={`handoff-retry-${item.id}`}
+              onClick={() => onRetryTask(item, handOffTask)}
+              className={`${plainBtn} px-3 text-xs ${wide ? 'h-7' : 'h-11'}`}
+              data-handoff-retry={item.id}
+            >
+              {sentAgain ? <Check size={12} aria-hidden="true" /> : <RotateCcw size={12} aria-hidden="true" />}
+              {sentAgain ? 'Sent again' : 'Retry'}
+            </button>
+          )}
+          <p
+            id={`handoff-retry-${item.id}`}
+            role={retryError ? 'alert' : undefined}
+            className={`${retryFinal ? '' : 'mt-1.5 '}text-[11px] ${retryError ? 'text-rose-300' : 'text-zinc-400'}`}
+            data-handoff-retry-hint
+          >
+            {retryError ?? HAND_OFF_RETRY_HINT}
+          </p>
         </div>
       )}
 
@@ -811,7 +849,23 @@ const ItemPane: React.FC<{
   const place = placeId ? (placeName?.(placeId) ?? null) : null;
   const routineId = d.routine?.id;
   const edit = onEditRoutine && routineId ? () => onEditRoutine(routineId) : undefined;
-  if (!isReview(item)) return <DoneItemView item={item} d={d} place={place} phone={phone} now={now} onOpenChat={openChat} onEditRoutine={onEditRoutine} />;
+  // done-rows-fold-handoffs: a folded hand-off opens its thread, as its own Done row did
+  const openFolded = (f: FoldedHandoff) =>
+    onOpenItemChat({
+      kind: 'delegation',
+      id: f.delegation_id,
+      kwant_id: f.kwant_id,
+      kwant_name: f.kwant_name,
+      title: f.title,
+      summary: '',
+      status: 'completed',
+      timestamp: f.timestamp,
+      link: f.link,
+      group: 'finished',
+      sort_key: item.sort_key,
+      unread: false,
+    } as InboxItem);
+  if (!isReview(item)) return <DoneItemView item={item} d={d} place={place} phone={phone} now={now} onOpenChat={openChat} onEditRoutine={onEditRoutine} onOpenFolded={openFolded} />;
   return (
     <ReviewItemView
       item={item}
@@ -850,6 +904,8 @@ export interface InboxNewProps {
   onOpen: (item: AwayItem) => void;
   /** Unseen counts for the badge fallback (older servers). */
   onCounts?: (waiting: number) => void;
+  /** Needs-you rows the `top` slot draws (shared facts a bot proposed): counted in Needs you, and its empty line hides. */
+  extraNeeds?: number;
   onApprovalResolved?: (id: string) => void;
   /** Phone: back to the chat list. */
   onBack?: () => void;
@@ -897,6 +953,7 @@ function writeItemParam(id: string | null) {
 export const InboxNew: React.FC<InboxNewProps> = ({
   onOpen,
   onCounts,
+  extraNeeds = 0,
   onApprovalResolved,
   onBack,
   onOpenConnections,
@@ -956,7 +1013,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const sections = data ? sectionItems(data) : null;
   const bItems = batchItems(data);
   const showBatch = !!data?.batch && (bItems.length >= 2 || !!st.batch?.running);
-  const folded = new Set(Object.values(sections?.runFor ?? {}).map((r) => r.id));
+  const folded = new Set([...Object.values(sections?.runFor ?? {}), ...Object.values(sections?.handoffFor ?? {})].map((r) => r.id));
   const selectable = data ? [...data.items.filter((i) => opensInPane(i) && !folded.has(i.id)).map((i) => i.id), ...(showBatch ? ['batch'] : [])] : [];
   const selItem =
     selectedId && selectedId !== 'batch' ? (data?.items.find((i) => i.id === selectedId) ?? bItems.find((i) => i.id === selectedId) ?? null) : null;
@@ -1035,6 +1092,33 @@ export const InboxNew: React.FC<InboxNewProps> = ({
 
   const onAnswer = (item: InboxItem, choice: number) => act(item, () => awayApi.answer(item.id, choice));
   const onRetry = (item: InboxItem, approvalId: string) => act(item, () => awayApi.retryApproval(approvalId));
+  // failed-handoff-retry: reruns the hand-off's board task, which sends the result back to the chat that asked.
+  // The row says "Sent again" until it leaves the list; an error stays on the row, as well as in the notice.
+  const [retried, setRetried] = useState<Record<string, { sent: true } | { error: string; final?: boolean }>>({});
+  useEffect(() => {
+    setRetried((was) => {
+      const ids = Object.keys(was);
+      if (!ids.length || !data) return was;
+      const kept = ids.filter((id) => data.items.some((i) => i.id === id));
+      return kept.length === ids.length ? was : Object.fromEntries(kept.map((id) => [id, was[id]]));
+    });
+  }, [data]);
+  const onRetryTask = async (item: InboxItem, taskId: string) => {
+    if (inboxStore.get().busy) return;
+    const title = awayTitle(item as AwayItem);
+    inboxStore.patch({ busy: item.id, notice: null });
+    try {
+      await awayApi.retryTask(taskId);
+      setRetried((was) => ({ ...was, [item.id]: { sent: true } }));
+      inboxStore.patch({ busy: null, notice: { text: `Sent again: “${title}”. ${HAND_OFF_RETRY_HINT}`, tone: 'ok' } });
+    } catch (err) {
+      const line = handOffRetryError(err);
+      setRetried((was) => ({ ...was, [item.id]: { error: line, final: handOffRetryFinal(err) } }));
+      inboxStore.patch({ busy: null, notice: { text: `${line} (“${title}”)`, tone: 'error' } });
+    }
+    const next = await loadInbox();
+    if (next) onCountsRef.current?.(next.counts.waiting_on_you);
+  };
   // routine-run-again: "Started." as Routines says it; the row leaves Needs you once the run starts (the reload).
   const onRunAgain = (item: InboxItem) =>
     act(item, () => runAgain(item as AwayItem), false, (r) => {
@@ -1103,7 +1187,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
       )}
       <div className="min-w-0 flex-1">
         <h2 className="text-sm font-semibold text-zinc-100 truncate">Inbox</h2>
-        <p className="text-[11px] text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now) ?? windowLabel(data.since, now)) : 'What your bots need, finished and failed'}</p>
+        <p className="text-[11px] text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now, desk.length) ?? windowLabel(data.since, now)) : 'What your bots need, finished and failed'}</p>
       </div>
       <button
         type="button"
@@ -1160,7 +1244,8 @@ export const InboxNew: React.FC<InboxNewProps> = ({
               const reviewsEnd = key === 'done' ? rows.filter((i) => i.group === 'to_review').length : 0;
               const withBatch = key === 'done' && showBatch;
               const deskRows = key === 'needs' ? desk : [];
-              const count = rows.length + deskRows.length;
+              const extra = key === 'needs' ? extraNeeds : 0;
+              const count = rows.length + deskRows.length + extra;
               const sec = SECTION[key];
               const row = (i: InboxItem) => (
                 <QueueRow
@@ -1175,8 +1260,10 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                   onResolve={onResolve}
                   onRetry={onRetry}
                   onRunAgain={onRunAgain}
+                  onRetryTask={onRetryTask}
+                  retried={retried[i.id] ?? null}
                   onWall={onWall}
-                  doneSummary={sections.runFor[i.id]?.summary || null}
+                  doneSummary={foldedLine(sections, i)}
                   place={i.link?.channel_id ? (placeName?.(i.link.channel_id) ?? null) : null}
                   onOpenConnections={onOpenConnections}
                   onOpenTools={onOpenTools}
@@ -1192,7 +1279,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                     </span>{' '}
                     <span className="normal-case tracking-normal font-normal text-zinc-400">· {count}</span>
                   </h3>
-                  {count > 0 || withBatch ? (
+                  {count - extra > 0 || withBatch ? (
                     <ul role="presentation" className="space-y-2">
                       {deskRows.map((it) => (
                         <DeskNeedsRow key={it.id} item={it} onOpenChat={openDeskChat} />
@@ -1209,6 +1296,8 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                       )}
                       {key === 'done' && rows.slice(reviewsEnd).map(row)}
                     </ul>
+                  ) : extra > 0 ? (
+                    <p className="px-1 text-xs text-zinc-400" data-needs-above>Nothing else needs you right now.</p>
                   ) : (
                     <p className="px-1 text-xs text-zinc-400">{sec.empty}</p>
                   )}

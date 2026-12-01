@@ -270,7 +270,13 @@ async fn bots_are_created_and_updated_and_the_person_undoes_it() {
     let origin = TurnOrigin { direct_kwant_id: Some(e.bot.id.clone()), ..Default::default() };
     let token = turn_in(&e, &e.bot, origin, "t-bots").await;
 
-    refused(&e, &token, "bot_create", json!({"requested_by_person": true, "name": "Two words", "title": "x", "instructions": "x"})).await;
+    // A name may have spaces (its @handle drops them); @ is still refused
+    let text = refused(&e, &token, "bot_create", json!({"requested_by_person": true, "name": "Two@words", "title": "Word counter", "instructions": "You count words."})).await;
+    assert!(text.contains("can't contain @"), "{text}");
+    let text = ok(&e, &token, "bot_create", json!({"requested_by_person": true, "name": "Two words", "title": "Word counter", "instructions": "You count words."})).await;
+    assert!(text.contains("Created bot Two words"), "{text}");
+    let two = e.state.db.list_kwants(&SpaceId::default_space()).await.unwrap().into_iter().find(|k| k.name == "Two words").expect("Two words");
+    assert_eq!(kwnt::router::tags::mention_handle(&two.name), "TwoWords");
     let text = refused(&e, &token, "bot_create", json!({"requested_by_person": true, "name": "Chef", "title": "x", "instructions": "x", "model": "nonsense-model"})).await;
     assert!(text.contains("Unknown model"), "{text}");
     let text = refused(&e, &token, "bot_create", json!({"requested_by_person": true, "name": e.other.name, "title": "x", "instructions": "x"})).await;

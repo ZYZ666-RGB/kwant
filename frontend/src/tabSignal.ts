@@ -10,9 +10,9 @@ export function tabTitle(current: string, needsYou: number): string {
   return needsYou > 0 ? `(${needsYou > 99 ? '99+' : needsYou}) ${base}` : base;
 }
 
-/** What needs the person: bots waiting on a question or browser step, plus approvals waiting. */
-export function needsYouCount(botStatus: Readonly<Record<string, string>>, pendingApprovals: number): number {
-  return Object.values(botStatus).filter((s) => s === 'needs_you').length + Math.max(0, pendingApprovals);
+/** What needs the person: bots waiting on a question or browser step, approvals waiting, and shared facts a bot proposed. */
+export function needsYouCount(botStatus: Readonly<Record<string, string>>, pendingApprovals: number, proposedFacts = 0): number {
+  return Object.values(botStatus).filter((s) => s === 'needs_you').length + Math.max(0, pendingApprovals) + Math.max(0, proposedFacts);
 }
 
 /** The dot: bottom-right, a quarter of the icon, with a ring in the icon's dark so it reads on any tab. */

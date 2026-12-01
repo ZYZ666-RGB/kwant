@@ -1,0 +1,45 @@
+{
+  "version": "0.10.3",
+  "date": "2026-12-01",
+  "highlights": [
+    {
+      "id": "split-costs",
+      "title": "Split trip costs from one link",
+      "text": "Ask a bot to split costs for a trip. Everyone opens one link on their phone, adds what they paid, and kwant works out who pays whom. It only does the maths: nobody pays through kwant.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "pocket-gallery",
+      "title": "Make a pocket app from the + menu",
+      "text": "Tap + where you type, pick New pocket app, choose one, answer a few questions and tap Make it. A new Pocket apps page in the sidebar shows the ones running now.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "kwant-help",
+      "title": "Ask your bots how kwant works",
+      "text": "Any bot now answers \"how do I…\" questions about kwant from a manual built into this version, with where to find it and a link. If the manual doesn't cover it, the bot says so instead of guessing.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "agency-pack",
+      "title": "A team for your client work",
+      "text": "Pick Agency / freelancer when you create a team: it keeps each client's asks and promises in one list and drafts status updates, proposals and payment reminders. Prices come to you.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "content-creator-pack",
+      "title": "A team for your posts",
+      "text": "Pick Content creator when you create a team: it keeps your post ideas, drafts a weekly plan, sorts your comments and turns one piece into posts for your other platforms. You do the posting.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "A checked hand-off's Inbox row keeps the checker's sentence.",
+    "Bots know which pocket apps are on, by name, and use the ready-made one."
+  ]
+}

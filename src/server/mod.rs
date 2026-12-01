@@ -1,5 +1,6 @@
 pub mod discussion;
 pub mod routes;
+pub mod frameworks;
 pub mod error_shape;
 pub mod delivery_plan;
 pub mod sse;
@@ -16,6 +17,7 @@ pub mod engine_login;
 pub mod auth;
 pub mod signin;
 pub mod continuity;
+pub mod search_extra;
 pub mod mention_push;
 pub mod tool_words;
 pub mod memory_recall;
@@ -39,6 +41,7 @@ pub mod picture_claims;
 pub mod point;
 pub mod delivery_check;
 pub mod video;
+pub mod watch_video;
 pub mod questions;
 pub mod activity;
 pub mod bot_status;
@@ -53,6 +56,7 @@ pub mod glance;
 pub mod computer;
 pub mod mcp_directory;
 pub mod mcp_suggest;
+pub mod idea_drop;
 pub mod page_source;
 pub mod bot_files;
 pub mod tool_failures;
@@ -65,9 +69,11 @@ pub mod quiz_draft_api;
 pub mod quizmaster_tools;
 pub mod santa_tool;
 pub mod desk_tool;
+pub mod queue_tool;
 pub mod pocket_make_tool;
 pub mod gather_tool;
 pub mod wall_tool;
+pub mod split_tool;
 pub mod quizmaster_live;
 pub mod desk_turns;
 pub mod outsider_turns;
@@ -102,6 +108,7 @@ pub mod goals;
 pub mod app_update_routes;
 pub mod smart_results;
 pub mod space_docs;
+pub mod kwant_help;
 pub mod dev;
 pub(crate) mod gitfile;
 pub mod show_once;
@@ -352,6 +359,10 @@ pub fn create_router(state: AppState) -> Router {
             "/api/teams/:id",
             get(routes::get_team).put(routes::update_team).patch(continuity::patch_team).delete(routes::delete_team),
         )
+        // df2 Frameworks: the picker's list, a team's Framework and stop choice, a space's default
+        .route("/api/frameworks", get(frameworks::list))
+        .route("/api/teams/:id/framework", put(frameworks::put_team))
+        .route("/api/spaces/:id/framework", get(frameworks::get_space).put(frameworks::put_space))
         .route("/api/chat/send", post(routes::send_chat))
         .route("/api/chat/cancel", post(routes::cancel_chat))
         .route("/api/approvals", get(approval_modes::list))
@@ -517,6 +528,10 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/bot-actions/:id/undo", post(bot_actions::undo))
         .route("/api/bot-actions/:id/confirm", post(bot_actions::confirm))
         .route("/api/bot-actions/:id/decline", post(bot_actions::decline))
+        .route("/api/bot-plans/:id", get(bot_actions::plan_get))
+        .route("/api/bot-plans/:id/apply", post(bot_actions::plan_apply))
+        .route("/api/bot-plans/:id/undo", post(bot_actions::plan_undo))
+        .route("/api/bot-plans/:id/decline", post(bot_actions::plan_decline))
         .route("/api/route-choices/:id/resolve", post(rerouting::resolve_route))
         .route("/api/route-corrections", post(rerouting::correct_route))
         .route("/api/hires", get(hires::list))
@@ -526,6 +541,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/transcribe", get(transcribe::status).post(transcribe::transcribe))
         .route("/api/channels/:id", get(continuity::get_channel).patch(continuity::patch_channel))
         .route("/api/search", get(continuity::search))
+        .route("/api/search/extra", get(search_extra::search_extra))
         .route("/api/kwants/:id/memories", get(continuity::list_memories).post(continuity::add_memory))
         .route("/api/kwants/:id/lessons", get(missions::lessons::get_lessons))
         .route("/api/kwants/:id/model-usage", get(model_usage::get_usage))

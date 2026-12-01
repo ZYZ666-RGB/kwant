@@ -118,8 +118,7 @@ impl TextError {
 /// collapsed, at most `max` characters (counted before links come out, so the 201st character
 /// is refused even if it was part of a link), links removed, then the word filter.
 pub fn clean_text(raw: &str, max: usize) -> Result<String, TextError> {
-    let flat: String = raw.nfc().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| !is_format(*c)).collect();
-    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = flatten(raw);
     if flat.chars().count() > max {
         return Err(TextError::TooLong(max));
     }
@@ -131,6 +130,14 @@ pub fn clean_text(raw: &str, max: usize) -> Result<String, TextError> {
         return Err(TextError::NotAllowed);
     }
     Ok(kept)
+}
+
+/// What [`clean_text`] reads before it drops links: NFC, control characters made spaces,
+/// invisible characters dropped, spaces collapsed. A check that must see a link the way a guest
+/// will ("evil\u{200b}.com" reads as "evil.com") checks this, not the raw text.
+pub fn flatten(raw: &str) -> String {
+    let flat: String = raw.nfc().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| !is_format(*c)).collect();
+    flat.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The word filter for sentences: the same lists as [`blocked`], but checked word by word, so

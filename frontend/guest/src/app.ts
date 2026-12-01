@@ -450,7 +450,8 @@ export class GuestApp {
   }
 
   private subtitle(v: GuestView): string {
-    const parts = [v.host ? `Hosted by ${v.host}` : 'Hosted with Quizmaster'];
+    // No host name: say nothing rather than name a preset. Any bot can make a quiz (pa9 dropped "Quizmaster" too).
+    const parts = v.host ? [`Hosted by ${v.host}`] : [];
     if (v.rounds) parts.push(`${v.rounds} round${v.rounds === 1 ? '' : 's'}`);
     if (v.teams !== null && v.team_max) parts.push(v.team_max === 1 ? 'solo' : `teams of up to ${v.team_max}`);
     return parts.join(' · ');
@@ -690,7 +691,7 @@ export class GuestApp {
   // 2f Ended
   private ended(v: GuestView): HTMLElement {
     const e = v.ended;
-    const won = e?.winner ? `${e.winner} won${e.points != null ? ` with ${fmt(e.points)} points` : ''}. ` : '';
+    const won = e?.winner ? `${e.winner} won${e.points != null ? ` with ${fmt(e.points)} point${e.points === 1 ? '' : 's'}` : ''}. ` : '';
     const del = v.deletes_on ? `Your name and answers are deleted on ${day(v.deletes_on)}.` : v.retention?.kind === 'at_end' ? 'Your name and answers are deleted now that it has ended.' : privacyLine(v);
     return this.message(quizmaster(96, 'finished'), `This ${noun(v)} has ended`, `${won}Thanks for playing!`, del);
   }

@@ -6,6 +6,8 @@ export interface MentionItem {
   type: 'kwant' | 'team';
   id: string;
   name: string;
+  /** What "@" is followed by when this is picked: a bot's handle ("ShopHelper" for "Shop helper"); the name when unset. */
+  handle?: string;
   title?: string;
   /** One-line "good at" phrases (same source as the bot home chips); shown instead of the title. */
   goodAt?: string[];
@@ -98,7 +100,7 @@ export const MentionPopover: React.FC<MentionPopoverProps> = ({
 
                   <div className="min-w-0 truncate">
                     <div className="font-semibold text-body truncate text-zinc-50">
-                      @{item.name}
+                      @{item.handle ?? item.name}
                     </div>
                     {(item.goodAt?.length || item.title) && (
                       <div className="text-meta text-zinc-300 truncate" data-good-at>

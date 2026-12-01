@@ -141,6 +141,11 @@ export const AWAY_TEAM_JOB: InboxItem = {
   why: 'Plan a spring sale for the house blend and draft the email.',
   why_kind: 'request',
   source: { kind: 'team_job', delegation_id: 'dl-1' },
+  // done-rows-fold-handoffs: Ben's and Cody's finished hand-offs, folded into this row
+  folded: [
+    { delegation_id: 'dl-1', kwant_id: 'k-ben', kwant_name: 'Ben', title: 'Compare house blend prices', timestamp: at('22:34:10'), link: { thread_id: 'th-ben', channel_id: null, direct_kwant_id: null } },
+    { delegation_id: 'dl-2', kwant_id: 'k-cody', kwant_name: 'Cody', title: 'Draft the spring sale email', timestamp: at('22:39:02'), link: { thread_id: 'th-cody', channel_id: null, direct_kwant_id: null } },
+  ],
 };
 
 export const AWAY_INBOX: InboxResponse = {
@@ -156,6 +161,46 @@ export const AWAY_INBOX: InboxResponse = {
   },
   items: [approval, AWAY_ROUTINE_REVIEW, runRow, AWAY_TEAM_JOB],
   batch: null,
+} as InboxResponse;
+
+/**
+ * done-rows-fold-handoffs m1+m2 (Mira's 3-bot job): the team job with its `checked` (not checked, no required
+ * checks) and the 2 review cards Ben's and Cody's hand-offs left. The folded hand-offs have no rows: 3 rows in all.
+ */
+const handoffReview = (id: string, kwantId: string, name: string, title: string, summary: string, hms: string, n: number): ReviewItem =>
+  ({
+    ...AWAY_ROUTINE_REVIEW,
+    id,
+    kwant_id: kwantId,
+    kwant_name: name,
+    title,
+    summary,
+    timestamp: at(hms),
+    in_review_since: at(hms),
+    sort_key: [3, 0, n, name, id],
+    task_id: `t-${id}`,
+    result_message_id: `m-${id}`,
+    answer_excerpt: summary,
+    trail: [],
+    why: title,
+    why_kind: 'task',
+    source: { kind: 'task', task_id: `t-${id}` },
+  }) as unknown as ReviewItem;
+
+export const AWAY_M1M2_TEAM_JOB: InboxItem = {
+  ...AWAY_TEAM_JOB,
+  unread: true,
+  checked: { state: 'not_checked', items: [], items_dropped: 0, line: 'Not checked: nothing verified this result.' },
+};
+
+export const AWAY_M1M2_INBOX: InboxResponse = {
+  ...AWAY_INBOX,
+  counts: { waiting_on_you: 0, failed_or_stuck: 0, to_review: 2, finished: 1, badge: 4 },
+  items: [
+    handoffReview('r-ben', 'k-ben', 'Ben', 'Compare house blend prices', 'Beanline is cheapest at $24.00 per kg.', '22:34:12', 0),
+    handoffReview('r-cody', 'k-cody', 'Cody', 'Draft the spring sale email', 'Drafted “Spring sale: 15% off” for the list.', '22:39:05', 1),
+    AWAY_M1M2_TEAM_JOB,
+  ],
 } as InboxResponse;
 
 export const AWAY_ROUTINE: Routine = {

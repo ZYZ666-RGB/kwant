@@ -9,6 +9,14 @@ use std::time::Instant;
 
 /// Actions one guest may send: 10 a second.
 pub const ACTIONS_PER_SEC: f64 = 10.0;
+/// pa12 L6 (security review G7): actions one made pocket takes from everyone together, guests and
+/// the host: a burst of 120, then 60 a second. 60 guests at 10 a second would otherwise be 600
+/// writes a second into one state. Only the made kit uses this bucket in v1.
+pub const POCKET_ACTIONS_BURST: f64 = 120.0;
+pub const POCKET_ACTIONS_PER_SEC: f64 = 60.0;
+/// The 429 `slow_down` sentence when the pocket bucket is out: the room is busy, not this guest
+/// (the per-guest limit keeps "Slow down a little.").
+pub const POCKET_BUSY: &str = "Lots of taps at once. Try again in a moment.";
 /// Join, rejoin and reset-code tries from one address: a burst of 30, then 2 a second. A pub's
 /// Wi-Fi puts everyone behind one address, so this is loose; PIN guessing is stopped per name.
 pub const SIGNIN_BURST: f64 = 30.0;
@@ -27,6 +35,7 @@ const PRUNE_AT: usize = 10_000;
 #[derive(Default)]
 pub struct Limits {
     actions: Buckets<(String, String)>,
+    pockets: Buckets<String>,
     signins: Buckets<IpAddr>,
     photos: Buckets<(String, String)>,
     takes: Buckets<(String, String)>,
@@ -36,7 +45,23 @@ pub struct Limits {
 impl Limits {
     /// One action by `player` of `code`; `false` past 10 a second.
     pub fn action(&self, code: &str, player: &str) -> bool {
-        self.actions.take((code.to_string(), player.to_string()), ACTIONS_PER_SEC, ACTIONS_PER_SEC, Instant::now())
+        self.action_at(code, player, Instant::now())
+    }
+
+    /// [`Self::action`] at a given instant (tests drive the clock).
+    pub fn action_at(&self, code: &str, player: &str, now: Instant) -> bool {
+        self.actions.take((code.to_string(), player.to_string()), ACTIONS_PER_SEC, ACTIONS_PER_SEC, now)
+    }
+
+    /// One action into made pocket `code`, from anyone; `false` past the burst of 120 until the
+    /// bucket refills at 60 a second. Checked after the per-guest [`Self::action`].
+    pub fn pocket_action(&self, code: &str) -> bool {
+        self.pocket_action_at(code, Instant::now())
+    }
+
+    /// [`Self::pocket_action`] at a given instant (tests drive the clock).
+    pub fn pocket_action_at(&self, code: &str, now: Instant) -> bool {
+        self.pockets.take(code.to_string(), POCKET_ACTIONS_BURST, POCKET_ACTIONS_PER_SEC, now)
     }
 
     /// One Wall photo by `player` of `code`; `false` past the burst until the bucket refills.

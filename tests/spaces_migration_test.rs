@@ -63,18 +63,20 @@ async fn legacy(dir: &Path) -> SqlitePool {
 }
 
 /// Every row of every table except `spaces` and `llm_profile_endpoints` (both new, the second
-/// from the Custom API change), `team_creations` (new with ready-made teams) and the Truth Ledger's backfill (checked on its own), without
-/// `space_id`, as quoted text.
+/// from the Custom API change), `team_creations` (new with ready-made teams), `space_frameworks`
+/// (new with df2 Frameworks), `bot_plans` (new with guide plans) and the Truth Ledger's backfill (checked on its own), without
+/// `space_id` and the teams' `framework_id`/`stop_mode` (added after the spaces step; checked in
+/// `frameworks_arrive_with_spaces`), as quoted text.
 async fn snapshot(pool: &SqlitePool) -> BTreeMap<String, Vec<String>> {
     let tables: Vec<(String,)> = sqlx::query_as(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('spaces', 'llm_profile_endpoints', 'mcp_suggestions', 'bot_actions', 'hire_proposals', 'hire_policies', 'imports', 'approval_modes', 'knowledge_facts', 'fact_events', 'team_creations') ORDER BY name",
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('spaces', 'llm_profile_endpoints', 'mcp_suggestions', 'bot_actions', 'hire_proposals', 'hire_policies', 'imports', 'approval_modes', 'knowledge_facts', 'fact_events', 'team_creations', 'space_frameworks', 'bot_plans') ORDER BY name",
     )
     .fetch_all(pool)
     .await
     .unwrap();
     let mut out = BTreeMap::new();
     for (table,) in tables {
-        let cols: Vec<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info(?) WHERE name NOT IN ('space_id', 'paused_by_archive') ORDER BY cid")
+        let cols: Vec<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info(?) WHERE name NOT IN ('space_id', 'paused_by_archive', 'framework_id', 'stop_mode') ORDER BY cid")
             .bind(&table)
             .fetch_all(pool)
             .await
@@ -182,6 +184,34 @@ async fn migration_keeps_every_row_and_id_and_backs_up_first() {
         assert_eq!(mode(&files[0]), 0o600, "the copy holds API keys");
         assert_eq!(mode(&tmp.path().join("backups")), 0o700);
     }
+}
+
+/// df2: a pre-spaces database has no Framework columns or new-team rule (its `teams` has no
+/// `space_id` for the rule to read); its first start with spaces adds them after the rebuild.
+#[tokio::test]
+async fn frameworks_arrive_with_spaces() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pool = legacy(tmp.path()).await;
+    assert!(!has_column(&pool, "teams", "framework_id").await, "a pre-spaces database has no Framework yet");
+    assert_eq!(scalar_i64(&pool, "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('space_frameworks', 'teams_framework_default')").await, 0);
+
+    let db = Database::init(tmp.path()).await.unwrap();
+    let old: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT id, framework_id, stop_mode FROM teams WHERE id IN ('t_web', 't_Web') ORDER BY id").fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        old,
+        vec![
+            ("t_Web".to_string(), "kwant".to_string(), "before_build".to_string()),
+            ("t_web".to_string(), "kwant".to_string(), "before_build".to_string()),
+        ]
+    );
+
+    // A new team takes the space's default; the migrated ones keep kwant
+    let space = kwnt::db::spaces::SpaceId::default_space();
+    db.set_space_default_framework(&space, "openspec").await.unwrap();
+    exec(&pool, "INSERT INTO teams (id, name, lead_kwant_id, member_kwants) VALUES ('t_new', 'new', 'k_ada', '[]')").await;
+    assert_eq!(db.team_framework("t_new").await.unwrap().unwrap().framework_id, "openspec");
+    assert_eq!(db.team_framework("t_web").await.unwrap().unwrap().framework_id, "kwant");
 }
 
 #[tokio::test]

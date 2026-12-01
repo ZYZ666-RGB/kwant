@@ -14,6 +14,10 @@ timed is kwnt, not a model or the network. Per run it takes:
                     Registry. The registry is a fake one this script serves on 127.0.0.1 (FAKE_REGISTRY_ENTRIES
                     one-click entries, the real registry's size on Nov 26, 2026), so no network is used and every run
                     holds the same copy. perf-idle-memory A2: a full copy used to cost ~150 MB until a restart.
+  idle_anon_mb, after_reply_anon_mb, after_search_anon_mb
+                    the heap part (RssAnon) of the three memory readings above, from the same /proc status. In the
+                    debug build the rest (RssFile, mostly the mapped debug binary) grows with every feature, so the
+                    debug build is judged on these (perf-debug-heap-budget, Nov 30): its total-RSS rows only WARN.
   browser_launch_s  a bot opens its browser (local Chrome, launched cold) and loads a page; only when a Chrome or
                     Chromium is found, otherwise `SKIP browser: no browser` (a missing browser never fails). When a
                     Chrome is found but does not come up (kwnt reports it could not start Chrome, and it still cannot
@@ -41,7 +45,8 @@ Profiles (perf-release-budget, 0.9.56): CI measures two builds. `debug` (the fre
 judged against the top-level "limits" and "blocking" of perf_budget.json; `release` (the perf-release job's
 `cargo build --release`, what people run) against the "release" object's own "limits" and "blocking". A release run
 whose limits file has no "release" limits stops with exit 2 instead of passing unjudged. --judge uses the profile the
-saved file was measured with unless --profile says otherwise.
+saved file was measured with unless --profile says otherwise. Debug memory blocks on the heap rows (*_anon_mb) and
+only WARNs on total RSS, because the debug build's file-backed pages track code size; release blocks on total RSS.
 
 Limits: debug, baseline x 1.5 for times, x 1.3 for memory, rounded up (see compute_limits); release, the median of 3
 CI runs' medians + 15%, rounded up to 0.01 s / 1 MB (see release_limits). Linux only (reads /proc).
@@ -85,6 +90,9 @@ MEASURES = {
     "idle_rss_mb": ("idle memory, 30 s after start", "MB", 1.3, 0),
     "after_reply_rss_mb": ("idle memory, 30 s after first reply", "MB", 1.3, 0),
     "after_search_rss_mb": ("memory, 30 s after Find a tool synced (75k)", "MB", 1.3, 0),
+    "idle_anon_mb": ("heap (anon), 30 s after start", "MB", 1.3, 0),
+    "after_reply_anon_mb": ("heap (anon), 30 s after first reply", "MB", 1.3, 0),
+    "after_search_anon_mb": ("heap (anon), 30 s after Find a tool synced", "MB", 1.3, 0),
     "browser_launch_s": ("bot browser launch (cold Chrome to page open)", "s", 1.5, 1),
 }
 
@@ -267,9 +275,29 @@ def release_limits(run_medians):
     return baseline, limits
 
 
+# The heap measures and the memory reading (memory_split key, without "_rss_split") each is taken from
+ANON_MEASURES = {"idle_anon_mb": "idle", "after_reply_anon_mb": "after_reply", "after_search_anon_mb": "after_search"}
+
+
+def anon_of(split):
+    """The heap MB (anon_mb) of one rss_split reading; None when there was no reading or the kernel had no RssAnon."""
+    return split.get("anon_mb") if isinstance(split, dict) else None
+
+
+def samples_of(results):
+    """A saved perf-results.json's raw samples per measure. A file from before the heap measures has no anon samples:
+    they are taken from its memory_split, so an older CI artifact can be re-judged against today's limits."""
+    samples = dict(results.get("samples") or {})
+    split = results.get("memory_split") or {}
+    for key, reading in ANON_MEASURES.items():
+        if not samples.get(key) and split.get(reading):
+            samples[key] = [anon_of(s) for s in split[reading]]
+    return samples
+
+
 def medians_of_results(results):
     """The per-measure medians of one saved perf-results.json (its raw samples, so a re-judge never trusts old rows)."""
-    samples = results.get("samples", {})
+    samples = samples_of(results)
     return {k: median(samples.get(k) or []) for k in MEASURES}
 
 
@@ -598,15 +626,18 @@ def one_run(kwnt, browser, idle_seconds, take_memory, log, browser_wait=60, regi
             time.sleep(max(0.0, t_up + idle_seconds - time.perf_counter()))
             out["idle_rss_mb"] = rss_mb(proc.pid)
             out["idle_rss_split"] = rss_split_of(proc.pid)
+            out["idle_anon_mb"] = anon_of(out["idle_rss_split"])
             time.sleep(max(0.0, events.first_text + idle_seconds - time.perf_counter()))
             out["after_reply_rss_mb"] = rss_mb(proc.pid)
             out["after_reply_rss_split"] = rss_split_of(proc.pid)
+            out["after_reply_anon_mb"] = anon_of(out["after_reply_rss_split"])
             if registry_url:
                 # Find a tool's first search syncs the whole (fake) registry; read memory 30 s after the copy is in
                 out["directory_sync_s"] = sync_directory(port)
                 time.sleep(idle_seconds)
                 out["after_search_rss_mb"] = rss_mb(proc.pid)
                 out["after_search_rss_split"] = rss_split_of(proc.pid)
+                out["after_search_anon_mb"] = anon_of(out["after_search_rss_split"])
                 out["directory_log"] = directory_lines((root / "kwnt.log").read_text(errors="replace"))
 
         if browser:
@@ -692,7 +723,7 @@ def main():
         print(f"fake MCP Registry: {FAKE_REGISTRY_ENTRIES} entries ...", flush=True)
         registry = FakeRegistry()
     else:
-        skipped["after_search_rss_mb"] = "no fake registry (--no-registry)"
+        skipped["after_search_rss_mb"] = skipped["after_search_anon_mb"] = "no fake registry (--no-registry)"
 
     runs = []
     for i in range(args.runs):
@@ -710,6 +741,10 @@ def main():
     if registry:
         registry.close()
     medians = {k: median([r.get(k) for r in runs]) for k in MEASURES}
+    for key, reading in ANON_MEASURES.items():
+        # memory was read but /proc gave no RssAnon: say so, never a silent pass of a blocking measure
+        if medians[key] is None and key not in skipped and any(r.get(f"{reading}_rss_split") for r in runs):
+            skipped[key] = "no RssAnon in /proc/<pid>/status"
     rows = judge(medians, limits, skipped, blocking)
     print(f"\n{profile} build\n" + table(rows))
 

@@ -3,6 +3,7 @@ pub mod pocket;
 pub mod profiles;
 pub mod browser_sites;
 pub mod continuity;
+pub mod search_extra;
 pub mod threads;
 pub mod tool_failures;
 pub mod zombie;
@@ -69,6 +70,7 @@ pub mod receipts;
 pub mod mission_watch;
 pub mod verifier;
 pub mod last_ran_on;
+pub mod frameworks;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
 pub const GENERAL_DESCRIPTION: &str = "Everyone in this space. The best fit answers.";
@@ -125,12 +127,12 @@ pub struct Database {
 
 /// The template a fresh install's default space is seeded from: @helpers (Assistant, Researcher
 /// and Writer). The bots, their lead, the team's description and instructions all come from its
-/// entry in `src/teams/templates.json`, so the seed and the Get started tile can't drift apart.
+/// entry in `packs/` (the built-in packs), so the seed and the Get started tile can't drift apart.
 pub const STARTER_TEMPLATE: &str = "helpers";
 
 /// The template a fresh install is seeded from.
 pub fn starter_template() -> &'static crate::teams::templates::Template {
-    crate::teams::templates::get(STARTER_TEMPLATE).expect("src/teams/templates.json has the starter template")
+    crate::teams::templates::get(STARTER_TEMPLATE).expect("packs/ has the starter template")
 }
 
 /// The starters seeded before 0.9.8: (name, title, persona, soul, avatar). Nothing new is made from
@@ -326,6 +328,14 @@ impl Database {
         db.migrate_mcp_server_facts().await?;
         // pa1 Pocket apps (add-only; nothing reads them while the `pocket_apps` switch is off)
         db.migrate_pocket().await?;
+        // df2 Frameworks: each team's Framework and stop choice, each space's default (add-only;
+        // nothing runs a stage yet). After every step that can rebuild `teams`, which would drop
+        // its new-team trigger. Only with spaces: the trigger reads `teams.space_id`, and the spaces
+        // rebuild of `teams` refuses columns it doesn't know, so a pre-spaces database gets these on
+        // its first start with spaces, after `migrate_spaces`
+        if spaces {
+            db.migrate_frameworks().await?;
+        }
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal

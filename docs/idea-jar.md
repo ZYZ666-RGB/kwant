@@ -16,8 +16,15 @@ An idea comes in through `POST /api/ideas`, or from the chat composer as `/idea 
 case). `/idea` saves no chat message and starts no turn, so no bot sees it there. An idea is at
 most 2,000 characters long.
 
-Everything in the jar belongs to the person. Every `/api/ideas` route is refused (403) for a bot's
-turn token, reads included.
+The jar belongs to the person. A bot can only add a note, with its `idea_drop` tool: when it
+notices something outside its task, it leaves one sentence in the jar and carries on, instead of
+fixing it unasked or stopping to ask. The note is a `new` idea like the person's (peeked at,
+taken, Do it / Not now as usual), with `from_kwant_id` set to the bot (`null` for the person's
+own ideas, as `GET /api/ideas` shows). Limits, kept by the server: 500 characters, one note per
+turn, five per bot per UTC day ("The jar already has your notes for today; mention it in your
+reply instead."), and a note with the same text as an open idea (new, peeking or ready) in the
+space isn't added again. Every `/api/ideas` route is still refused (403) for a bot's turn token,
+reads included.
 
 ## Statuses
 

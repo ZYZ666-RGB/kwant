@@ -224,6 +224,21 @@ pub async fn driver_for(
     ))
 }
 
+/// Whether the driver [`driver_for`] gives for these has no shell or file tools of its own (an API
+/// engine, #715): what the turn's attempt loop asks the driver, known before the prompt is written.
+/// `false` when no driver can run it.
+pub async fn needs_folder_tools(
+    state: &AppState,
+    profile: Option<&LlmProfile>,
+    target_model: &str,
+    configured_key: Option<String>,
+    endpoint: Option<String>,
+) -> bool {
+    driver_for(state, profile, target_model, configured_key, endpoint)
+        .await
+        .is_ok_and(|(d, _)| d.needs_folder_tools())
+}
+
 /// Set when a Claude sign-in turn runs in the bot's agent container: "Run Claude inside the VM"
 /// is on, the computer is in vm mode and this OS has isolation (D1: outside vm mode the switch
 /// does nothing). API-key and Custom accounts never get here.
@@ -549,31 +564,36 @@ pub async fn record_failure(state: &AppState, profile: &LlmProfile, failure: &Pr
     }
 }
 
-fn reason(failure: &ProviderFailure) -> String {
+/// Why an account can't take the turn; a reset time is a clock time in `tz`, the zone
+/// [`clock_text`] uses, so one screen shows one zone.
+fn reason(failure: &ProviderFailure, tz: &str) -> String {
     match (failure.class, failure.retry_at) {
-        (FailClass::Quota, Some(at)) => format!("is out of usage until {} UTC", at.format("%H:%M")),
+        (FailClass::Quota, Some(at)) => format!("is out of usage until {}", clock_text_in(tz, at)),
         (FailClass::Quota, None) => "is out of usage".into(),
         _ => "is signed out or its key was rejected".into(),
     }
 }
 
-/// Shown while the turn moves on: "Work ran out of usage until 17:00 UTC; switching to Personal."
-pub fn switch_notice(from: &LlmProfile, to: &LlmProfile, failure: &ProviderFailure) -> String {
+/// Shown while the turn moves on: "Work ran out of usage until 18:00 CET; switching to Personal."
+/// (`tz`: the person's zone, see [`clock_text`]).
+pub fn switch_notice(from: &LlmProfile, to: &LlmProfile, failure: &ProviderFailure, tz: &str) -> String {
     format!(
         "🔁 {} account \"{}\" {}; switching to \"{}\".",
         from.engine,
         from.name,
-        reason(failure),
+        reason(failure, tz),
         to.name
     )
 }
 
-/// The reply when every account tried refused the turn.
+/// The reply when every account tried refused the turn (`tz`: the person's zone, see
+/// [`clock_text`]).
 pub fn give_up_notice(
     kwant_name: &str,
     last: &LlmProfile,
     failure: &ProviderFailure,
     tried: usize,
+    tz: &str,
 ) -> String {
     let fix = match failure.class {
         FailClass::Quota => "Add another account under Settings › This space › Accounts, or wait for the limit to reset.",
@@ -587,7 +607,7 @@ pub fn give_up_notice(
     } else {
         format!("The {} account \"{}\"", last.engine, last.name)
     };
-    format!("⚠️ [{kwant_name}] {which} {}. {fix}", reason(failure))
+    format!("⚠️ [{kwant_name}] {which} {}. {fix}", reason(failure, tz))
 }
 
 /// How a person names an account's engine: "Claude", "Codex", "Grok", "Mistral", or a Custom API
@@ -692,16 +712,16 @@ mod tests {
         let auth = ProviderFailure { class: FailClass::Auth, retry_at: None, detail: "401".into() };
         let quota = ProviderFailure { class: FailClass::Quota, retry_at: None, detail: String::new() };
         for t in [
-            give_up_notice("Ann", &p, &auth, 1),
-            give_up_notice("Ann", &p, &auth, 2),
-            give_up_notice("Ann", &p, &quota, 1),
-            switch_notice(&p, &profile("p2", "Personal", "subscription", 1, false), &auth),
+            give_up_notice("Ann", &p, &auth, 1, "UTC"),
+            give_up_notice("Ann", &p, &auth, 2, "UTC"),
+            give_up_notice("Ann", &p, &quota, 1, "UTC"),
+            switch_notice(&p, &profile("p2", "Personal", "subscription", 1, false), &auth, "UTC"),
         ] {
             assert!(!t.to_lowercase().contains("profile"), "{t}");
         }
-        let wrong_key = give_up_notice("Ann", &p, &auth, 1);
+        let wrong_key = give_up_notice("Ann", &p, &auth, 1, "UTC");
         assert!(wrong_key.contains("Settings › This space › Accounts"), "{wrong_key}");
-        assert!(give_up_notice("Ann", &p, &quota, 1).contains("Settings › This space › Accounts"));
+        assert!(give_up_notice("Ann", &p, &quota, 1, "UTC").contains("Settings › This space › Accounts"));
     }
 
     #[test]
@@ -726,6 +746,25 @@ mod tests {
         assert!(line.contains("is out until 09:00 CET · Ann is answering on"), "{line}");
         let line = cross_engine_notice(&claude, None, "Ann", &codex, None);
         assert!(line.contains("is unavailable") && !line.contains("until"), "{line}");
+    }
+
+    #[test]
+    fn out_of_usage_notices_use_the_persons_clock() {
+        // limit-stop-says-so: the same clock as "Every model is out until 09:00 CET"
+        let winter = Utc.with_ymd_and_hms(2026, 11, 3, 8, 0, 0).unwrap();
+        let quota = ProviderFailure { class: FailClass::Quota, retry_at: Some(winter), detail: String::new() };
+        let work = profile("p1", "Work", "subscription", 0, true);
+        let personal = profile("p2", "Personal", "subscription", 1, false);
+        assert_eq!(
+            give_up_notice("Researcher", &work, &quota, 1, "Europe/Ljubljana"),
+            "⚠️ [Researcher] The claude account \"Work\" is out of usage until 09:00 CET. Add another account under Settings › This space › Accounts, or wait for the limit to reset."
+        );
+        assert_eq!(switch_notice(&work, &personal, &quota, "Europe/Ljubljana"), "🔁 claude account \"Work\" is out of usage until 09:00 CET; switching to \"Personal\".");
+        assert_eq!(switch_notice(&work, &personal, &quota, "UTC"), "🔁 claude account \"Work\" is out of usage until 08:00 UTC; switching to \"Personal\".");
+        assert!(give_up_notice("Researcher", &work, &quota, 2, "UTC").contains("is out of usage until 08:00 UTC."));
+        // No reset time: no clock at all
+        let open = ProviderFailure { class: FailClass::Quota, retry_at: None, detail: String::new() };
+        assert!(give_up_notice("Researcher", &work, &open, 1, "Europe/Ljubljana").contains("\"Work\" is out of usage. Add"));
     }
 
     #[test]

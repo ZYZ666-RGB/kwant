@@ -1,0 +1,38 @@
+{
+  "version": "0.10.0",
+  "date": "2026-11-30",
+  "highlights": [
+    {
+      "id": "pocket-default-on",
+      "title": "Pocket apps are on",
+      "text": "Guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account. Upgraded? They're on now; turn them off in Settings › All spaces › Bots on their own.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "pocket-settings-switch",
+      "title": "One switch for Pocket apps",
+      "text": "Settings › All spaces › Bots on their own has a Pocket apps switch. Off, guests can't join and bots can't make pocket apps; on again, they can.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "business-packs-34l",
+      "title": "A team for local services",
+      "text": "Pick Local services when you create a team: it takes enquiries and booking requests, keeps the booking list and drafts review replies. Nothing goes to a customer without your OK.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "failed-handoff-retry",
+      "title": "Retry a failed hand-off",
+      "text": "When a hand-off to a teammate fails, its Inbox row now has Retry. It runs the hand-off again, and the result goes back to the chat that asked.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "Telegram approval requests name known tools in plain words, the same as the phone notification.",
+    "A saved note says what was saved, and a reply that only saved notes reads Done."
+  ]
+}

@@ -285,3 +285,47 @@ const PNG_1X1: &[u8] = &[
     0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
     0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
+
+/// bot-remembers-minors (Mira's a02): a bot reading the person's own picture with kwnt's
+/// `read_attachment` (API engines and the CLI gateway, through `McpToolSession`) posts no new
+/// "Made with kwnt_tools" file. The tool's own result reaches the model as kwnt made it, with the
+/// file's name; an outside server's picture is still saved (the flux tests above).
+#[tokio::test]
+async fn reading_the_persons_own_picture_posts_no_new_file() {
+    let env = setup().await;
+    let png = kwnt::mcp::echo_server::sample_png(2);
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/attachments?name=sam-logo.png")
+        .header("content-type", "application/octet-stream")
+        .body(axum::body::Body::from(png))
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(env.app.clone(), req).await.unwrap();
+    assert_eq!(resp.status(), axum::http::StatusCode::CREATED, "the upload answers 201 Created");
+    let up: Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let id = up["id"].as_str().unwrap().to_string();
+    send_direct(&env, &env.a, "here is my logo REPLYTAG:logo", json!({"attachment_ids": [id]})).await;
+    wait_reply(&env, &env.a, "answer logo").await;
+    let before = shared_files(&env).await.len();
+
+    let k = env.state.db.get_kwant(&env.a).await.unwrap().unwrap();
+    let (mut ctx, tok) =
+        kwnt::server::mcp_runtime::prepare_turn_with_self(&env.state, &k, Some("t-media".into()), None, Some(scope(&env))).await.unwrap();
+    // The turn's chat is there to post in, as in a real turn, and the call is allowed
+    ctx.media = Some(Arc::new(ChatMedia { state: env.state.clone(), scope: scope(&env) }));
+    ctx.approver = Arc::new(Recording::default());
+    let (session, problems) = McpToolSession::open(&ctx, None).await;
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let out = session.call(&caller(&env), "r1", "mcp__kwnt_tools__read_attachment", &json!({"id": id}).to_string()).await;
+    assert_eq!(out.status, "ok", "{}", out.text);
+    assert_eq!(out.text, "sam-logo.png\n[image: image/png]", "the tool's own result, no saved-file line");
+    assert!(!out.text.contains("saved in this chat") && !out.text.contains("kwnt_tools-read_attachment"), "{}", out.text);
+    assert!(!out.text.contains("iVBOR") && !out.record.to_string().contains("iVBOR"), "never the base64");
+    assert_eq!(shared_files(&env).await.len(), before, "no new file in the chat: {:?}", shared_files(&env).await);
+    let (_, list) = call(&env.app, "GET", &format!("/api/attachments?context_id={}", env.a), None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "only the person's own file: {list}");
+
+    session.shutdown().await;
+    kwnt::server::mcp_runtime::finish_turn(&env.state, &tok).await;
+}

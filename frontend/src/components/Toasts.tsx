@@ -1,5 +1,6 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
 import { ArrowRightLeft, X } from 'lucide-react';
+import { PHONE_QUERY } from '../layout';
 
 export interface Toast {
   id: number;
@@ -47,20 +48,53 @@ const ToastItem: React.FC<{ toast: Toast; onDismiss: (id: number) => void }> = (
   );
 };
 
+/** Phone layout only (below 768 px, where the chat box spans the screen): the bottom offset that keeps toasts 8 px above the chat box, or null when
+ *  there's no chat box on screen or the screen is wide (then the stack keeps `bottom-4`). */
+export function phoneToastBottom(): string | null {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+  if (!(window.matchMedia?.(PHONE_QUERY).matches ?? window.innerWidth < 768)) return null;
+  const r = document.querySelector('[data-composer-form]')?.getBoundingClientRect();
+  if (!r || !r.height) return null;
+  const h = window.visualViewport?.height ?? window.innerHeight;
+  return `${Math.max(16, Math.round(h - r.top + 8))}px`;
+}
+
 /** Short notices in the corner; screen readers hear them without moving focus. News from other
- *  spaces sits at the top, so it never covers the open space's own notices or the composer. */
+ *  spaces sits at the top, so it never covers the open space's own notices or the composer.
+ *  On a phone the bottom stack sits above the chat box, which it would otherwise cover. */
 export const Toasts: React.FC<{ toasts: Toast[]; onDismiss: (id: number) => void; position?: 'bottom' | 'top' }> = ({
   toasts,
   onDismiss,
   position = 'bottom',
-}) => (
-  <div
-    role="status"
-    aria-live="polite"
-    className={`pointer-events-none fixed ${position === 'top' ? 'top-4' : 'bottom-4'} right-4 left-4 sm:left-auto z-[60] flex flex-col items-end gap-2 sm:w-80`}
-  >
-    {toasts.map((t) => (
-      <ToastItem key={t.id} toast={t} onDismiss={onDismiss} />
-    ))}
-  </div>
-);
+}) => {
+  const [bottom, setBottom] = useState<string | null>(null);
+  const showing = position === 'bottom' && toasts.length > 0;
+  useLayoutEffect(() => {
+    if (!showing) return undefined;
+    const place = () => setBottom(phoneToastBottom());
+    place();
+    window.addEventListener('resize', place);
+    window.visualViewport?.addEventListener?.('resize', place);
+    const form = document.querySelector('[data-composer-form]');
+    const ro = form && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null;
+    if (form) ro?.observe(form);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.visualViewport?.removeEventListener?.('resize', place);
+      ro?.disconnect();
+    };
+  }, [showing]);
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-toasts={position}
+      style={showing && bottom ? { bottom } : undefined}
+      className={`pointer-events-none fixed ${position === 'top' ? 'top-4' : 'bottom-4'} right-4 left-4 sm:left-auto z-[60] flex flex-col items-end gap-2 sm:w-80`}
+    >
+      {toasts.map((t) => (
+        <ToastItem key={t.id} toast={t} onDismiss={onDismiss} />
+      ))}
+    </div>
+  );
+};

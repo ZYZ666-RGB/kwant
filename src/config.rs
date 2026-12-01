@@ -90,7 +90,7 @@ pub struct Config {
     pub agents_in_vm: AgentsInVmConfig,
 
     /// The pocket apps guest port (pa1); unset means the main port + 1. Env: `KWNT_POCKET_PORT`.
-    /// Nothing listens there unless the `pocket_apps` setting is `on`.
+    /// Nothing listens there unless the `pocket_apps` setting is on (the default) and a pocket exists.
     #[serde(default)]
     pub pocket_port: Option<u16>,
 }

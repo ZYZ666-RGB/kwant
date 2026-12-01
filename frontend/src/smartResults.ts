@@ -629,6 +629,8 @@ export interface QueueInfo {
   closed_waiting: number;
   /** "13:00" on the box's clock, or null: until the host closes it. */
   hours_until: string | null;
+  /** When the hours next close it (RFC 3339): tomorrow after a reopen past them. null without hours, or closed. */
+  closes_at: string | null;
   now_serving: number | null;
   next_number: number;
   tickets: QueueTicket[];
@@ -679,6 +681,79 @@ export interface WallInfo {
   per_guest_max: number | null;
   /** pa14b: Snap is picking the best 30 now (closed, nothing proposed yet). */
   picking: boolean;
+}
+
+/** trip-split-kit: a money amount's currency, as the box sends it (`symbol` carries its own spaces, `after` puts it last). */
+export interface SplitCurrency {
+  code: string;
+  symbol: string;
+  minor: number;
+  after: boolean;
+}
+/** One name on the trip, with the host seat's view of their balance (cents; `net` > 0 gets money back). */
+export interface SplitMember {
+  id: string;
+  name: string;
+  /** "brand" for the host seat's kwant face, a guest creature, or null before joining. */
+  avatar: string | null;
+  joined: boolean;
+  host: boolean;
+  paid: number;
+  share: number;
+  sent: number;
+  received: number;
+  net: number;
+  in_costs: number;
+}
+export interface SplitCost {
+  id: string;
+  what: string;
+  cents: number;
+  paid_by: string;
+  added_by: string;
+  added_at: string | null;
+}
+/** A settle-up line still to pay, or a payment someone marked paid. */
+export interface SplitSettle {
+  from: string;
+  to: string;
+  cents: number;
+}
+export interface SplitPayment extends SplitSettle {
+  id: string;
+  at: string | null;
+}
+/** host_summary: counts and the host seat's own balance (null with no seat). */
+export interface SplitSummary {
+  people: number;
+  joined: number;
+  costs: number;
+  total_cents: number;
+  payments: number;
+  to_settle: number;
+  my_net: number | null;
+  last: { what: string; by: string; at: string | null } | null;
+  square: boolean;
+}
+/**
+ * kit "split" (trip-split-kit): the `split` part of a Pocket block, the kit's host view plus `summary` and, while
+ * live, its own `join`. validSplit turns it into this; secrets (player ids, keys, PINs) never ride in it.
+ */
+export interface SplitInfo {
+  currency: SplitCurrency;
+  open_list: boolean;
+  locked_at: string | null;
+  ended: boolean;
+  /** The host seat's member id, or null when the host has no place on the trip. */
+  me: string | null;
+  members: SplitMember[];
+  /** Newest first. */
+  costs: SplitCost[];
+  settle: SplitSettle[];
+  payments: SplitPayment[];
+  total: { cents: number; count: number };
+  summary: SplitSummary;
+  join: SantaInfo['join'];
 }
 
 /**
@@ -732,6 +807,8 @@ export interface PocketBlock extends BlockCommon<'pocket'> {
   desk?: DeskInfo | null;
   /** kit "queue" only (pa11b): the queue ticket host card. `state` is "writing" in set-up, "live", then "ended". */
   queue?: QueueInfo | null;
+  /** kit "split" only (trip-split-kit): the Split costs card. `state` is "live" until the trip ends. */
+  split?: SplitInfo | null;
   /** pa4c: the quiz_drafts id (the bot card's `id`) that Edit questions opens. Null or absent: no editor. */
   draft?: string | null;
   /** pa4c: questions the person wrote or changed themselves (not source-checked). */

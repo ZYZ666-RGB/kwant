@@ -5,8 +5,11 @@
 //! main port has only the person-only list/read/end/delete API ([`host_api`]).
 //!
 //! Everything is behind the `pocket_apps` setting: `on` for every kit, or a list of kits such as
-//! `santa` ([`Switch`]). While no kit is on no listener runs, the sweeper does nothing and the main
-//! port's list is empty; a kit that is off makes no pocket and runs no kit-only path.
+//! `santa` ([`Switch`]). Since 0.10.0 an install that never stored it counts as `on` ([`DEFAULT`],
+//! pocket-default-on); a stored `off` or kit list is kept as it is. While no kit is on no listener
+//! runs, the sweeper does nothing and the main port's list is empty; a kit that is off makes no
+//! pocket and runs no kit-only path. The guest port listens only while a pocket of a kit that is
+//! on exists ([`listener::reconcile`]), so a default install with no pockets has no open port.
 //! "Make your own" (the `made` kit: screens a bot wrote) is off twice (pa12 L1): it also needs
 //! `pocket_make` on, so `pocket_apps=on` alone never turns it on ([`MAKE_SETTING`]).
 //!
@@ -29,6 +32,7 @@ pub mod queue;
 pub mod quiz_kit;
 pub mod santa;
 pub mod schedule;
+pub mod split;
 pub mod toolkit;
 pub mod tunnel;
 pub mod wall;
@@ -53,6 +57,12 @@ use tokio::sync::broadcast;
 
 /// The switch: pocket apps run only while this setting is `on` or names a kit ([`Switch`]).
 pub const SETTING: &str = "pocket_apps";
+/// Where the person turns pocket apps on, as the "Pocket apps are off" refusals name it
+/// (pocket-off-page-name): the "Bots on their own" page under All spaces in SpaceSettings.tsx.
+pub const SWITCH_PAGE: &str = "Settings › All spaces › Bots on their own";
+/// pocket-default-on (0.10.0): what a missing `pocket_apps` means. Only a missing row: a stored
+/// value (`off`, a list, even an empty one) is read as stored, and a failed read is off.
+pub const DEFAULT: &str = "on";
 /// pa12 L1 (security-review G10): the second switch for "Make your own" (the `made` kit). `made`
 /// runs only while this is `on` and [`SETTING`] is `on` or names `made`. Off by default, and any
 /// value but `on` (missing, unreadable, a typo) is off.
@@ -197,22 +207,36 @@ pub async fn make_on(db: &Database) -> bool {
     matches!(db.get_setting(MAKE_SETTING).await, Ok(Some(v)) if v.trim() == "on")
 }
 
-/// The switch as stored now (a missing or unreadable setting is off; `made` also needs
-/// `pocket_make`, see [`make_on`]).
+/// The switch as stored now: a missing setting is [`DEFAULT`] (`on`), an unreadable one is off;
+/// `made` also needs `pocket_make`, see [`make_on`].
 pub async fn switch(db: &Database) -> Switch {
     match db.get_setting(SETTING).await {
         Ok(Some(v)) => Switch::parse_with(&v, make_on(db).await),
-        _ => Switch::Off,
+        Ok(None) => Switch::parse_with(DEFAULT, make_on(db).await),
+        Err(_) => Switch::Off,
     }
 }
 
-/// `pocket_apps` as `GET /api/settings` shows it: the normal form of what is stored, `made` kept
-/// in a list whatever `pocket_make` says (that is its own setting).
+/// `pocket_apps` as `GET /api/settings` shows it: the normal form of what is stored (`on` when
+/// nothing is, [`DEFAULT`]), `made` kept in a list whatever `pocket_make` says (that is its own
+/// setting). Reading it writes nothing.
 pub async fn stored_setting(db: &Database) -> String {
     match db.get_setting(SETTING).await {
         Ok(Some(v)) => Switch::parse_with(&v, true).stored(),
-        _ => "off".into(),
+        Ok(None) => DEFAULT.into(),
+        Err(_) => "off".into(),
     }
+}
+
+/// pocket-default-on: a pocket of a kit `switch` lets through is stored (open, or ended and not
+/// yet swept or deleted, so its results page still loads). The guest port listens only while
+/// this holds. `None` when the database can't be read.
+pub async fn any_live(db: &Database, switch: &Switch) -> Option<bool> {
+    if !switch.any() {
+        return Some(false);
+    }
+    let kits = db.pocket_kits_stored().await.ok()?;
+    Some(kits.iter().any(|k| switch.allows(k)))
 }
 
 /// pa12 L1: a `made` pocket while `made` is off (`pocket_make` off, or `pocket_apps` not naming
@@ -236,6 +260,69 @@ pub async fn made_off(state: &AppState, s: &Snapshot) -> bool {
 /// At least one kit is on: the guest port listens, the sweeper runs, the person's list shows.
 pub async fn enabled(db: &Database) -> bool {
     switch(db).await.any()
+}
+
+/// pocket-apps-known: what every pocket kit tool's description starts with, so a bot that
+/// searches its tools for "pocket" finds all of them, not only the quiz's `pocket_*` tools.
+pub const TOOL_PREFIX: &str = "Pocket app: ";
+
+/// pocket-apps-known: what a bot says when no ready-made kit fits, word for word.
+pub const NO_READY_MADE: &str = "kwant has no ready-made pocket app for that yet";
+
+/// pocket-apps-known: the "Pocket apps" note in a turn's tools section while any kit is on
+/// (`None` while `switch` is off): every ready-made kit by its plain name ([`kits::ready_made_kits`],
+/// so a newly registered kit shows by itself), which are on ("All of them are on." in the default
+/// case, not the list again), the off ones on one line with the one way to turn them on (the page
+/// has a single switch and "Turn all on", no switch per app), "Make your own" only while `made` is
+/// on, and what to say when nothing fits.
+pub fn bots_note(switch: &Switch) -> Option<String> {
+    if !switch.any() {
+        return None;
+    }
+    let all = kits::ready_made_kits();
+    let on: Vec<&str> = all.iter().filter(|k| switch.allows(k.id())).map(|k| k.name()).collect();
+    let off: Vec<&str> = all.iter().filter(|k| !switch.allows(k.id())).map(|k| k.name()).collect();
+    let turn_on = format!(
+        "The person turns them on with \"Turn all on\" under Pocket apps in {SWITCH_PAGE}; there is no switch for one app."
+    );
+    let mut out = format!(
+        "\n\n[Pocket apps]\n\
+        Pocket apps are kwant's ready-made apps that guests open on their phones from one link, with nothing to install and no account. \
+        kwant has {}: {}. Each one's tool description starts with \"{}\".\n",
+        all.len(),
+        all.iter().map(|k| k.name()).collect::<Vec<_>>().join("; "),
+        TOOL_PREFIX.trim_end()
+    );
+    if on.is_empty() {
+        out.push_str(&format!("- None of them is on now. {turn_on}\n"));
+    } else if off.is_empty() {
+        out.push_str("- All of them are on.\n");
+    } else {
+        out.push_str(&format!("- On now: {}.\n", on.join("; ")));
+        out.push_str(&format!("- Off: {}. {turn_on}\n", off.join("; ")));
+    }
+    // With Make your own on, pocket_make (V2) answers a request no kit fits with a custom app, so
+    // the note doesn't also script "no ready-made pocket app" for that moment (Mira, ee415906).
+    if switch.allows(kits::MADE_ID) {
+        out.push_str(&format!(
+            "- Make your own is on: `{}` finds which ready-made app fits a request, and when none fits it makes a custom one from \
+            kwant's building blocks. Call it first and follow its answer.\n- ",
+            crate::server::pocket_make_tool::TOOL
+        ));
+    } else {
+        out.push_str(&format!(
+            "- When a request fits none of them, say plainly \"{NO_READY_MADE}\", then name the closest one or offer to do it in chat. "
+        ));
+    }
+    // Both branches end where this sentence goes: on its own line with `made` on, and with it off
+    // at the end of the NO_READY_MADE line, as before (the golden fixture is byte-identical).
+    out.push_str("Never say pocket apps are only quizzes, and never make a standalone HTML file and call it a pocket app.");
+    Some(out)
+}
+
+/// [`bots_note`] for the switch as stored now.
+pub async fn bots_note_now(db: &Database) -> Option<String> {
+    bots_note(&switch(db).await)
 }
 
 /// `kit` is on: pockets of it can be made, and its own routes, tools and hooks run.
@@ -269,6 +356,9 @@ pub struct Snapshot {
     /// wall-dates-agree: a wall's schedule zone (the person's clock for its dates and zip names);
     /// `None` for other kits and a wall with no schedule row.
     pub zone: Option<schedule::Zone>,
+    /// pa12 L5: a `made` pocket's live app version (`view.app.version`) and, since P1s, which
+    /// surfaces it has a document for (`view.app.custom`); `None` for other kits and no live version.
+    pub app: Option<crate::db::pocket::LiveAppRow>,
 }
 
 impl Snapshot {
@@ -491,8 +581,10 @@ async fn refresh(state: &AppState, code: &str) -> PResult<Option<Arc<Snapshot>>>
     };
     let rows = state.db.pocket_players(code).await?;
     let zone = if row.kit == wall::ID { state.db.pocket_schedule(code).await?.map(|r| schedule::Zone::parse(&r.zone)) } else { None };
+    let app = if row.kit == kits::MADE_ID { state.db.pocket_app_live_surfaces(code).await? } else { None };
     let snap = Arc::new(Snapshot {
         zone,
+        app,
         spec: serde_json::from_str(&row.spec).unwrap_or(Value::Null),
         kit_state: serde_json::from_str(&row.kit_state).unwrap_or(Value::Null),
         players: rows.iter().map(to_player).collect(),
@@ -562,6 +654,10 @@ pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
         _ => kit.view(&ctx, &s.kit_state, viewer),
     };
     wall_pick::fill_delete_on(s, &mut view);
+    // pa12 L5: which app document the page frames (only a made pocket with a live version has one)
+    if let (Some(app), Some(o)) = (s.app, view.as_object_mut()) {
+        o.insert("app".into(), app_json(app, &s.spec));
+    }
     json!({
         "api": API_VERSION,
         "version": s.row.version,
@@ -570,6 +666,19 @@ pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
         "me": me,
         "view": view,
     })
+}
+
+/// pa12 P1s (P1/impl.md "What the page reads"): `{version, custom, by?}`, the same for every
+/// viewer. `custom` lists the surfaces the live version has a document for, phone then screen (the
+/// rule `made::versions::live_document` serves by); `by` is the host's first name from the live
+/// spec, left out when there is none. `from` is left out until imports exist (the page says "bot").
+pub fn app_json(app: crate::db::pocket::LiveAppRow, spec: &Value) -> Value {
+    let custom: Vec<&str> = [(app.phone, "phone"), (app.screen, "screen")].into_iter().filter(|(has, _)| *has).map(|(_, s)| s).collect();
+    let mut out = json!({ "version": app.version, "custom": custom });
+    if let Some(by) = made::spec::host_name(spec) {
+        out["by"] = json!(by);
+    }
+    out
 }
 
 /// santa-pin-locked-live: the host's view of a pocket with PINs says, per person, whether their
@@ -692,6 +801,12 @@ pub async fn create(state: &AppState, mut req: CreateRequest) -> PResult<(Arc<Sn
                 sched.pocket_code = code.clone();
                 state.db.pocket_schedule_insert(&sched).await?;
                 let snap = refresh(state, &code).await?.ok_or_else(PocketError::internal)?;
+                // pocket-default-on: the guest port opens now, not at the next 5 s check, so the
+                // join link works the moment the card shows it (only once the supervisor has seen
+                // the switch on: a process that never ran it binds nothing here)
+                if state.pocket.on.load(Ordering::SeqCst) {
+                    listener::reconcile(state).await;
+                }
                 return Ok((snap, host_key));
             }
             Err(crate::db::DbError::Sqlx(sqlx::Error::Database(e))) if e.is_unique_violation() => continue,
@@ -1183,6 +1298,11 @@ pub async fn act(state: &AppState, code: &str, actor: &Viewer, name: &str, body:
     let _g = lock.lock().await;
     let s = snapshot(state, code).await?.ok_or_else(PocketError::not_found)?;
     let kit = s.kit().ok_or_else(PocketError::not_found)?;
+    // pa12 L6: a made pocket also takes from one bucket for everyone (guests and the host), after
+    // the guest's own; same answer as the per-guest limit. Other kits keep only the per-guest one.
+    if kit.id() == kits::MADE_ID && !state.pocket.limits.pocket_action(code) {
+        return Err(PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", limits::POCKET_BUSY));
+    }
     let rules = effective_rules(kit, &s.spec);
     let allowed = match actor {
         Viewer::Guest(_) => rules.guest_actions,

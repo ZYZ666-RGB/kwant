@@ -97,6 +97,14 @@ const SWAP = {
   },
 };
 
+// pa12 P1: the shelf again with bot-written screens for the phone and the big screen (Mira's M1 sample app, served by
+// made-app.mjs). The spec adds `author`, which that app sends; the blocks stay for the host remote, which never frames.
+const CUSTOM = {
+  ...SHELF,
+  title: 'Book swap: next read',
+  collections: { ...SHELF.collections, shelf: { ...SHELF.collections.shelf, fields: { ...SHELF.collections.shelf.fields, author: { type: 'text', max: 60 } } } },
+};
+
 const PLAYERS = [
   { id: 'g1', name: 'Mo', avatar: 'antenna' },
   { id: 'g2', name: 'Ana', avatar: 'beret' },
@@ -123,6 +131,13 @@ export const madeScenes = {
   'opening-revealed': { spec: OPENING, rows: { guesses: GUESSES }, step: 3, locked: ['guesses'], timer: { seconds: 0, running: false }, turn: { player: 'g3', next: 'g4' }, scores: [['g1', 2], ['g2', 2], ['g3', 1], ['g4', 0]], revealed: true },
   // `counts` makes the box send a count only for these collections to this viewer (the read rule's count-only case).
   swap: { spec: SWAP, rows: { shelf: BOOKS, picks: VOTES, wishes: [row('w1', 'g2', { title: 'Middlemarch' }), row('w2', 'g3', { title: 'Beloved' }), row('w3', 'g4', { title: 'Kindred' })] }, counts: ['wishes'] },
+  // pa12 P1: `app` is the live version's code (L5 sends `view.app.version` as a number; `custom`, `by` and `from` are
+  // P1's contract, P1/impl.md).
+  custom: { spec: CUSTOM, rows: { shelf: BOOKS, picks: VOTES }, app: { version: 3, custom: ['phone', 'screen'], by: 'Oleks', from: 'bot' } },
+  'custom-noname': { spec: CUSTOM, rows: { shelf: BOOKS, picks: VOTES }, app: { version: 3, custom: ['phone', 'screen'], from: 'bot' } },
+  'custom-file': { spec: CUSTOM, rows: { shelf: BOOKS, picks: VOTES }, app: { version: 1, custom: ['phone', 'screen'], by: 'Oleks', from: 'file' } },
+  // Only the big screen has code: the phone keeps the ready-made blocks.
+  'custom-screen': { spec: CUSTOM, rows: { shelf: BOOKS, picks: VOTES }, app: { version: 2, custom: ['screen'], by: 'Oleks', from: 'bot' } },
   ended: { spec: SHELF, rows: { shelf: BOOKS, picks: VOTES }, ended: true },
   // Hostile text from guests: a name and a title that look like markup are drawn as text, never parsed.
   hostile: { spec: SHELF, rows: { shelf: [row('s9', 'g9', { title: '<img src=x onerror=alert(1)>', genre: 'other' }), ...BOOKS.slice(0, 1)], picks: [] }, extra: [{ id: 'g9', name: '"><svg onload=alert(1)>', avatar: 'horns' }] },
@@ -146,6 +161,7 @@ export class MadeBox {
     this.scores = (this.s?.scores ?? []).map(([player, points]) => ({ player, points }));
     this.revealed = !!this.s?.revealed;
     this.version = 1;
+    this.appLive = this.s?.app ? { ...this.s.app } : null;
     this.n = 100;
     this.actions = [];
   }
@@ -193,7 +209,10 @@ export class MadeBox {
       players: this.players.map((p) => ({ id: p.id, name: p.name, avatar: p.avatar })),
       can,
       now: new Date().toISOString(),
-      app: { version: '1', blocks: this.spec.screens[surface]?.blocks ?? this.spec.screens.screen.blocks },
+      app: {
+        ...(this.appLive ? { version: this.appLive.version, custom: this.appLive.custom, ...(this.appLive.by ? { by: this.appLive.by } : {}), from: this.appLive.from } : { version: '1' }),
+        blocks: this.spec.screens[surface]?.blocks ?? this.spec.screens.screen.blocks,
+      },
     };
   }
   *hostCan() {

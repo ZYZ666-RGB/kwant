@@ -93,3 +93,42 @@ html.mtvpage, html.mtvpage body { height: 100%; overflow: hidden; background: va
 @media (prefers-reduced-motion: no-preference) {
   .mvote, .mopt { transition: border-color 0.15s var(--kw-ease), background-color 0.15s var(--kw-ease); }
 }
+
+/* pa12 P1: a made app with bot-written code. kwant's bar and strip on top, the sandboxed frame below (frame.ts).
+   The page itself never scrolls, so the strip is always on screen; the frame scrolls inside itself.
+   Words and look: style-guide.md section 5, M1/design/phone-390.html, screen-1920.html, stopped-390.html. */
+.made.mcustom { height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
+.mcustom .bar .muted { font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
+.mstrip { display: flex; align-items: center; gap: 12px; min-height: 32px; padding: 0 16px; flex: none; background: var(--kw-surface-side); border-bottom: 1px solid var(--kw-hairline); font-size: 12px; line-height: 16px; color: var(--zinc-300); min-width: 0; }
+.mstrip .mwho { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.mstrip .mwho > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mstrip .mhost { font-weight: 600; color: var(--zinc-100); }
+.mstrip .mnever { display: flex; align-items: center; gap: 5px; flex: none; white-space: nowrap; color: var(--zinc-200); }
+.mstrip .mshield { width: 12px; height: 12px; color: var(--kw-info); flex: none; }
+.mstripbot { width: 20px; height: 20px; flex: none; }
+.mstrip.tv { background: transparent; border: 0; padding: 0; min-height: 0; gap: 0.6vw; font-size: 1.05vw; line-height: 1.3; flex: 0 1 auto; white-space: nowrap; }
+.mstrip.tv > span { overflow: hidden; text-overflow: ellipsis; }
+.m-screen .mstrip.tv .mstripbot { width: 1.7vw; height: 1.7vw; }
+
+.mframe { flex: 1; min-height: 0; position: relative; display: flex; }
+.mapp { flex: 1; width: 100%; height: 100%; border: 0; display: block; background: var(--kw-surface-main); }
+.mopening { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 15px; color: var(--zinc-300); background: var(--kw-surface-main); }
+.m-screen .mopening { font-size: 2vw; gap: 1vw; }
+.mspin { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--kw-hairline-strong); border-top-color: var(--sky-300); flex: none; }
+.m-screen .mspin { width: 2vw; height: 2vw; border-width: 0.25vw; }
+@media (prefers-reduced-motion: no-preference) {
+  .mspin { animation: mspin 0.9s linear infinite; }
+}
+@keyframes mspin { to { transform: rotate(360deg); } }
+
+/* Stopped: a calm stop in the frame's place, not holo and not red. */
+.mstopped { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 32px 28px 80px; gap: 10px; }
+.mstopped .mstopicon { display: grid; place-items: center; width: 72px; height: 72px; margin-bottom: 8px; border-radius: 20px; background: var(--kw-surface-raised); border: 1px solid var(--kw-hairline-strong); color: var(--kw-warn); }
+.mstopped .mstopicon .pi { width: 32px; height: 32px; }
+.g .mstopped h2 { font-size: 20px; line-height: 27px; color: var(--zinc-50); max-width: 320px; }
+.g .mstopped .lead { margin: 0; font-size: 15px; line-height: 22px; color: var(--zinc-300); max-width: 320px; }
+.m-screen .mstopped { padding: 4vw; gap: 1.2vw; }
+.m-screen .mstopped .mstopicon { width: 7vw; height: 7vw; border-radius: 2vw; }
+.m-screen .mstopped .mstopicon .pi { width: 3vw; height: 3vw; }
+.g.m-screen .mstopped h2 { font-size: 3vw; line-height: 1.25; max-width: 60vw; }
+.g.m-screen .mstopped .lead { font-size: 1.8vw; line-height: 1.35; max-width: 60vw; }

@@ -77,6 +77,9 @@ impl Kit for QuizPocket {
     fn id(&self) -> &'static str {
         KIT_ID
     }
+    fn name(&self) -> &'static str {
+        "Quiz"
+    }
 
     /// The normal quiz keeps guest data 7 days after the end; a class quiz (pa11) keeps nothing
     /// once it ends.

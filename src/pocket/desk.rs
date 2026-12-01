@@ -1051,6 +1051,9 @@ impl Kit for Desk {
     fn id(&self) -> &'static str {
         ID
     }
+    fn name(&self) -> &'static str {
+        "Guest guide or booking desk"
+    }
 
     fn rules(&self, spec: &Value) -> KitRules {
         KitRules {
@@ -1741,11 +1744,13 @@ mod tests {
     #[test]
     fn a_capped_guests_row_says_daily_cap_and_how_many_messages_wait() {
         // desk-inbox-rows-server #4: the host sees the cap, not a plain hand-off
+        let cap = DAILY_CAP_MIN as i64;
+        // The cap counts per local day: keep the cap + 3 minutes this test steps through on one day
         let now = Utc::now();
+        let now = if local_day(now) == local_day(now + Duration::minutes(cap + 4)) { now } else { now - Duration::hours(1) };
         let ps = players(now);
         let spec = json!({ "title": "Flat", "daily_cap": DAILY_CAP_MIN, "bot": { "name": "Bell" } });
         let mut st = Desk.init(&spec);
-        let cap = DAILY_CAP_MIN as i64;
         for i in 0..cap {
             let mut ctx = KitCtx::new(&spec, &ps, now + Duration::minutes(i));
             say(&mut st, &mut ctx, "pl_ann", &format!("q{i}")).unwrap();

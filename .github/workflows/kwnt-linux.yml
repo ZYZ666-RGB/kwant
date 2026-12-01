@@ -7,7 +7,7 @@ name: kwnt-linux
 # Pull requests and manual runs build kwnt-linux-<arch>.tar.gz (+ .sha256) as workflow artifacts,
 # start each binary and check /api/health, run install.sh in clean Ubuntu 22.04 and Debian 12
 # containers against a local mock release (scripts/test_install_sh.sh), and build the image for
-# amd64 and arm64 without pushing it.
+# amd64 and arm64 without pushing it, then check the image's own ffmpeg reads kwant's test clips.
 # A mac-v* tag runs this from mac.yml (workflow_call): its release job attaches the tarballs to the
 # same release as the Mac app, and its image job pushes ghcr.io/<owner>/kwnt after the release exists.
 #
@@ -20,6 +20,12 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "build.rs"
+      - "build_manual.rs"
+      - "docs/manual/**"
+      - "site-src/**"
+      - "frontend/src/whatsnew/**"
+      - "packs/**"
       - "src/main.rs"
       - "src/serve.rs"
       - "src/config.rs"
@@ -27,6 +33,9 @@ on:
       - "src/server/signin.rs"
       - "docker/kwnt.Dockerfile"
       - "docker/kwnt-entrypoint.sh"
+      - "packaging/ffmpeg/**"
+      - "scripts/ffmpeg_watch_smoke.sh"
+      - "tests/fixtures/testsrc.*"
       - "docker-compose.yml"
       - ".dockerignore"
       - "site/install.sh"
@@ -205,3 +214,83 @@ jobs:
           cat health.json; echo
           docker run --rm --entrypoint kwnt kwnt-ci:test --version
           docker rm -f kwnt-ci
+      # watch-videos part B: the image carries its own ffmpeg and ffprobe (packaging/ffmpeg/build.sh), so bots
+      # can look inside videos with nothing installed on the host. Each test clip is read the way
+      # src/server/video.rs reads one (forced demuxer, file protocol only, no network): the probe, a JPEG
+      # frame, Part A's frames-then-sheet passes and its audio.m4a (scripts/ffmpeg_watch_smoke.sh),
+      # 16 kHz mono audio as WAV, and silencedetect.
+      - name: The image's ffmpeg reads the test clips (H.264/AAC mp4, H.264 mov, VP8 webm)
+        run: |
+          set -euo pipefail
+          ff() { docker run --rm --network none -v "$PWD/tests/fixtures:/clips:ro" --entrypoint "$1" kwnt-ci:test "${@:2}"; }
+          # captured first: grep -q or head closing the pipe early would fail the step under pipefail
+          version=$(ff ffprobe -version); echo "${version%%$'\n'*}"
+          # -L prints the LGPL 2.1 notice wrapped ("...the GNU Lesser General Public\nLicense as published..."),
+          # so each grep matches within one line
+          license=$(ff ffmpeg -hide_banner -L)
+          if ! grep -q "terms of the GNU Lesser General Public" <<< "$license" \
+            || ! grep -q "version 2.1 of the License, or (at your option) any later version" <<< "$license"; then
+            echo "::error::the image's ffmpeg -L isn't the LGPL 2.1+ notice"; echo "$license"; exit 1
+          fi
+          conf=$(ff ffmpeg -hide_banner -buildconf); grep -q -- "--disable-network" <<< "$conf"
+          if grep -q -- "--enable-gpl" <<< "$conf"; then echo "::error::the image's ffmpeg is a GPL build"; exit 1; fi
+          docker run --rm --entrypoint cat kwnt-ci:test /usr/share/doc/kwant/LICENSE-ffmpeg.txt > LICENSE-ffmpeg.txt
+          grep -q "GNU LESSER GENERAL PUBLIC LICENSE" LICENSE-ffmpeg.txt
+          sed -n 1,3p LICENSE-ffmpeg.txt
+          magic() { head -c "$2" "$1" | od -An -tx1 | tr -d ' \n'; }
+          for pair in testsrc.mp4:mov testsrc.mov:mov testsrc.webm:matroska; do
+            clip=${pair%%:*} fmt=${pair#*:}
+            inopts=(-protocol_whitelist file -f "$fmt")
+            [ "$fmt" = mov ] && inopts+=(-enable_drefs 0)
+            echo "== $clip"
+            ff ffprobe -v error "${inopts[@]}" -show_entries format=duration:stream=codec_type,codec_name,width,height \
+              -of compact "file:/clips/$clip"
+            ff ffmpeg -nostdin -v error -threads 2 "${inopts[@]}" -ss 1 -i "file:/clips/$clip" -map 0:v:0 -frames:v 1 \
+              -vf "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease" -q:v 5 \
+              -f image2pipe -c:v mjpeg - > "frame-$clip.jpg"
+            test "$(magic "frame-$clip.jpg" 3)" = ffd8ff
+            ls -l "frame-$clip.jpg"
+          done
+          # Part A's own passes, as video.rs runs them: frames to f01.jpg…, then the contact sheet read back
+          # from those JPEGs (the image2 demuxer). Fails if a pass writes no sheet.
+          work=$(mktemp -d); chmod 777 "$work"
+          docker run --rm --network none -v "$PWD/tests/fixtures:/clips:ro" \
+            -v "$PWD/scripts/ffmpeg_watch_smoke.sh:/smoke.sh:ro" -v "$work:/work" \
+            --entrypoint sh kwnt-ci:test /smoke.sh /usr/local/bin/ffmpeg /usr/local/bin/ffprobe /clips /work
+          ff ffmpeg -nostdin -v error -protocol_whitelist file -f mov -enable_drefs 0 -i file:/clips/testsrc.mp4 \
+            -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le -f wav - > audio.wav
+          test "$(magic audio.wav 4)" = 52494646
+          ls -l audio.wav
+          ff ffmpeg -nostdin -hide_banner -protocol_whitelist file -f mov -enable_drefs 0 -i file:/clips/testsrc.mp4 \
+            -map 0:a:0 -af silencedetect=n=-50dB:d=0.5 -f null - > silence.log 2>&1
+          tail -n 3 silence.log
+      # For impl.md: the image with ffmpeg next to the last release's image (both amd64, uncompressed)
+      - name: Image size, this build and the latest release
+        run: |
+          set -euo pipefail
+          mb() { docker image inspect -f '{{.Size}}' "$1" | awk '{printf "%.1f MB", $1/1e6}'; }
+          echo "this build (kwnt-ci:test): $(mb kwnt-ci:test)"
+          docker run --rm --entrypoint ls kwnt-ci:test -l /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
+          if docker pull -q --platform linux/amd64 ghcr.io/alexsergivan/kwnt:latest > /dev/null; then
+            echo "latest release: $(mb ghcr.io/alexsergivan/kwnt:latest) ($(docker run --rm --entrypoint kwnt ghcr.io/alexsergivan/kwnt:latest --version))"
+          else
+            echo "latest release image couldn't be pulled"
+          fi
+      - name: Build arm64 into the local Docker
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/kwnt.Dockerfile
+          target: prebuilt
+          platforms: linux/arm64
+          load: true
+          tags: kwnt-ci:arm64
+      - name: The arm64 image's ffmpeg runs and reads a clip (under QEMU)
+        run: |
+          set -euo pipefail
+          version=$(docker run --rm --platform linux/arm64 --entrypoint ffprobe kwnt-ci:arm64 -version); echo "${version%%$'\n'*}"
+          docker run --rm --platform linux/arm64 --network none -v "$PWD/tests/fixtures:/clips:ro" --entrypoint ffmpeg kwnt-ci:arm64 \
+            -nostdin -v error -protocol_whitelist file -f mov -enable_drefs 0 -ss 1 -i file:/clips/testsrc.mp4 \
+            -frames:v 1 -q:v 5 -f image2pipe -c:v mjpeg - > frame-arm64.jpg
+          test "$(head -c 3 frame-arm64.jpg | od -An -tx1 | tr -d ' \n')" = ffd8ff
+          docker image inspect -f '{{.Size}}' kwnt-ci:arm64 | awk '{printf "arm64 image: %.1f MB\n", $1/1e6}'

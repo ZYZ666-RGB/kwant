@@ -47,6 +47,7 @@ const VERBS: Record<string, Verb> = {
   browser_snapshot: ['reading the browser page', 'read the browser page'],
   browser_screenshot: ['looking at the browser page', 'look at the browser page'],
   ask_user: ['asking you a question', 'ask you a question'],
+  idea_drop: ['leaving a note in the Idea jar', 'leave a note in the Idea jar'],
   request_human_step: ['asking you to do a step in the browser', 'ask you to do a step in the browser'],
   web_search: ['searching the web', 'search the web'],
   websearch: ['searching the web', 'search the web'],
@@ -70,6 +71,7 @@ const VERBS: Record<string, Verb> = {
   killshell: ['stopping a running command', 'stop a running command'],
   killbash: ['stopping a running command', 'stop a running command'],
   use_skill: ['using a skill', 'use a skill'],
+  watch_video: ['watching a video', 'watch a video'],
 };
 
 /**
@@ -126,10 +128,77 @@ function split(name: string, server?: string | null): { tool: string; server: st
   return { tool: name ?? '', server: server || null };
 }
 
+// ---- bot-remembers-minors: kwant's own note tools in words ----
+
+/** kwant's own note tools (src/mcp continuity tools), as they come bare or behind kwant's own server. */
+export const NOTE_TOOLS = ['memory_add', 'memory_update', 'memory_delete', 'memory_search'] as const;
+export type NoteTool = (typeof NOTE_TOOLS)[number];
+const NOTE_SERVERS = ['kwnt_tools', 'kwnt', 'kwant'];
+
+/** [-ing, plain, past]. */
+const NOTE_VERBS: Record<NoteTool, [string, string, string]> = {
+  memory_add: ['saving a note', 'save a note', 'Saved a note'],
+  memory_update: ['updating a note', 'update a note', 'Updated a note'],
+  memory_delete: ['deleting a note', 'delete a note', 'Deleted a note'],
+  memory_search: ['looking through its notes', 'look through its notes', 'Looked through its notes'],
+};
+
+/** The note tool a call is (`memory_add`, `mcp__kwnt_tools__memory_add`), or null. Another server's `memory_add` isn't kwant's. */
+export function noteTool(name: string | null | undefined, server?: string | null): NoteTool | null {
+  const p = split(name ?? '', server);
+  if (p.server && !NOTE_SERVERS.includes(p.server.toLowerCase())) return null;
+  const t = p.tool.trim().toLowerCase();
+  return (NOTE_TOOLS as readonly string[]).includes(t) ? (t as NoteTool) : null;
+}
+
+/** The first `max` characters of a note, cut back to the last whole word with "…" when it is longer. Words only. */
+export function clipAtWord(text: string, max = 60): string {
+  const t = text.replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  const head = t.slice(0, max);
+  const sp = head.lastIndexOf(' ');
+  const cut = t.charAt(max) === ' ' ? head : sp > 0 ? head.slice(0, sp) : head.slice(0, max - 1);
+  return `${cut.replace(/[\s,;:.!?\-–—]+$/, '')}…`;
+}
+
+function noteText(args: unknown): string | null {
+  let a = args;
+  if (typeof a === 'string') {
+    try {
+      a = JSON.parse(a);
+    } catch {
+      return null;
+    }
+  }
+  if (!a || typeof a !== 'object') return null;
+  const t = (a as { text?: unknown }).text;
+  return typeof t === 'string' && t.trim() ? t : null;
+}
+
+const NOTE_DONE = new Set(['ok', 'done', 'allowed']);
+/** A call or step that didn't go through (Mira's design check C1): "Tried to save a note", never "Saving…". */
+export const NOTE_FAILED: ReadonlySet<string> = new Set(['error', 'failed', 'denied', 'declined', 'stopped']);
+
+/**
+ * A note tool call's row title, or null for any other tool: "Saved a note: “Never post on Sundays”" once it ran,
+ * "Tried to save a note: “…”" when it failed or was denied, "Saving a note: “…”" while running; "Saved a note" alone when the call carries no text (an update that only pins).
+ * The text is the bot's own argument, drawn as text; nothing is computed from it.
+ */
+export function noteCallTitle(name: string | null | undefined, server: string | null | undefined, args: unknown, status?: string): string | null {
+  const note = noteTool(name, server);
+  if (!note) return null;
+  const words = NOTE_VERBS[note];
+  const head = NOTE_DONE.has(status ?? '') ? words[2] : NOTE_FAILED.has(status ?? '') ? `Tried to ${words[1]}` : cap(words[0]);
+  const text = note === 'memory_add' || note === 'memory_update' ? noteText(args) : null;
+  return text ? `${head}: “${clipAtWord(text)}”` : head;
+}
+
 const serverName = (s: string) => SERVERS[s.toLowerCase()] ?? s;
 const spaced = (t: string) => t.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 function verb(name: string, server: string | null | undefined, form: 0 | 1): string {
+  const note = noteTool(name, server);
+  if (note) return NOTE_VERBS[note][form];
   const p = split(name, server);
   const v = known(p.tool, !p.server);
   if (v) {
@@ -205,6 +274,9 @@ export function readableStepTitle(title: string, status?: string): string {
     // The step carries no args, so the target is "something" (design §3.4). Done steps use the past form.
     if (ha) return ha.ing === 'Looking at your home' ? 'Looked at your home' : `${cap(homePhrase(ha, 'past'))} · Home Assistant`;
   }
+  // bot-remembers-minors: a step carries no args, so a finished note step reads "Saved a note" (the tool-call row under
+  // it shows the note itself).
+  if (m && noteTool(m[1], m[2])) return noteCallTitle(m[1], m[2], null, status) as string;
   return m ? cap(toolLabel(m[1], m[2])) : title;
 }
 

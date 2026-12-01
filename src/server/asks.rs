@@ -48,7 +48,7 @@ fn since_last_user(recent: &[Message]) -> Option<(&[Message], chrono::DateTime<c
 /// for the teammate, not the person.
 pub(super) fn hands_on(text: &str, names: &[&str]) -> bool {
     let last = text.trim_end().lines().last().unwrap_or("").to_lowercase();
-    names.iter().any(|n| last.contains(&format!("@{}", n.to_lowercase())))
+    names.iter().any(|n| last.contains(&format!("@{}", crate::router::tags::mention_handle(n).to_lowercase())))
 }
 
 /// At a chain's end in a channel: if 2+ bots asked the person something since their last

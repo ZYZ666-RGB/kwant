@@ -42,6 +42,12 @@ case "$last" in
   *ONEREPLYMARK*"Review each one now"*) out='Pass ONEREVIEW: the invoices are sorted.' ;;
   *"finished the task you delegated"*ONEREPLYMARK*) out='ONERESULTS: the invoices are sorted, next I file them.' ;;
 esac
+# #1480: the model provider answers a teammate's hand-off turn with a 400 (Claude flags is_error)
+case "$last" in
+  *"delegated this task to you"*PROVIDER400*)
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"num_turns":2,"result":"API Error: 400 invalid_request_error: messages.1: tool_use ids must be unique"}'
+    exit 0 ;;
+esac
 release=$(printf '%s\n' "$last" | sed -n 's/.*LONGTASK:\([^ ]*\).*/\1/p' | head -n 1)
 if [ -n "$release" ]; then
   i=0
@@ -740,4 +746,44 @@ async fn a_late_results_turn_leaves_the_card_of_a_running_fix_alone() {
     std::fs::write(&release, "go").unwrap();
     wait_for("the fixed result in review", || async { card_state(&env, &ended.id).await == "review" }).await;
     assert_eq!(result_evidence(&env, &t.id).await.len(), 2, "the fix's result is attached too");
+}
+
+/// #1480: a hand-off whose model provider answers with an error (a 400) ends `failed` with the
+/// error, never `completed` with it as its result. Its card fails instead of going to Review, so no
+/// review passes it (no "Checked", no "Verified"); the failed row has a task to Retry, the lead
+/// is told it failed, and the teammate's thread shows the error as a failed turn.
+#[tokio::test]
+async fn a_hand_off_that_ends_in_a_provider_error_fails_and_is_never_verified() {
+    let env = setup().await;
+    let d = delegate(&env, "Draft the listing PROVIDER400", "Provider check").await;
+    let did = id(&d);
+    wait_for("the hand-off to end", || async { !matches!(status_of(&env, &did).await.as_str(), "queued" | "running" | "") }).await;
+    let ended = env.state.db.get_delegation(&did).await.unwrap().unwrap();
+    assert_eq!(ended.status, "failed", "a provider error is a failed hand-off: {:?}", ended.error);
+    let error = ended.error.clone().unwrap_or_default();
+    assert!(error.contains("API Error: 400"), "it keeps the provider's error: {error}");
+
+    // (b) the card fails, never goes to Review, and no review check passes it
+    wait_for("the card to fail", || async { card_state(&env, &did).await == "failed" }).await;
+    let t = card(&env, &did).await.unwrap();
+    assert!(!moves(&env, &t.id).await.iter().any(|m| m.ends_with(">review") || m.ends_with(">verified")), "{:?}", moves(&env, &t.id).await);
+    assert!(result_evidence(&env, &t.id).await.is_empty(), "the error is not attached as a result");
+    let checks = env.state.db.list_checks(&t.id).await.unwrap();
+    assert!(!checks.iter().any(|c| c.kind == "peer_review" && c.status == "passed"), "nothing verified it: {checks:?}");
+
+    // (c) the failed row offers Retry (its board task), and the lead hears it failed
+    assert_eq!(env.state.db.retryable_hand_off_task(&did).await.unwrap(), Some(t.id.clone()), "Retry reruns its task");
+    wait_for("the lead to hear it failed", || async { !prompts_with(&["(It failed.", "Provider check"]).is_empty() }).await;
+    let told = prompts_with(&["(It failed.", "Provider check"]).remove(0);
+    assert!(told.contains("API Error: 400"), "the lead gets the error: {told}");
+    let origin = env.state.db.list_messages(&env.lead, 200).await.unwrap();
+    assert!(origin.iter().any(|m| m.text.contains("Couldn't finish “Provider check”") && m.text.contains("API Error: 400")), "the origin chat says it failed");
+
+    // The teammate's thread shows the error as a failed turn, not as a reply
+    let thread = env.state.db.list_messages(&ended.thread_id, 200).await.unwrap();
+    let failed: Vec<_> = thread.iter().filter(|m| m.meta.as_deref().is_some_and(|x| x.contains("\"turn_failed\""))).collect();
+    assert_eq!(failed.len(), 1, "{:?}", thread.iter().map(|m| (&m.text, &m.meta)).collect::<Vec<_>>());
+    assert!(failed[0].text.contains("API Error: 400"), "{}", failed[0].text);
+    settle().await;
+    assert_eq!(review_asks_for(&t.id), 0, "nobody is asked to review a failed hand-off");
 }

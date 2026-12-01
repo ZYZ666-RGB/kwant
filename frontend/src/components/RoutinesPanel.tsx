@@ -761,7 +761,7 @@ export const RoutineRow: React.FC<{
         <button
           type="button"
           disabled={busy}
-          onClick={() => removal.start(() => continuityApi.removeRoutine(routine.id))}
+          onClick={() => removal.start((leaving) => continuityApi.removeRoutine(routine.id, leaving))}
           className={`${rowSmallBtn} ${rowBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-300 hover:text-rose-200`}
         >
           <Trash2 size={11} aria-hidden="true" /> Delete

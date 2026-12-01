@@ -1,0 +1,37 @@
+{
+  "version": "0.9.62",
+  "date": "2026-11-30",
+  "highlights": [
+    {
+      "id": "done-rows-fold-handoffs",
+      "title": "One Done row per team job",
+      "text": "When a team finishes a job, the Inbox shows one Done row for it. Its hand-offs are listed inside, each with Open, instead of as rows of their own.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "deny-row-stays",
+      "title": "Your no stays in the chat",
+      "text": "When you deny a bot's request, the chat keeps “✕ You said no” with the words you gave. The reply then says you said no to a step, not that a step failed.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "space-docs-for-every-bot",
+      "title": "Every bot reads your space's documents",
+      "text": "Add a price list to Documents as a CSV. Every bot in the space can now read it and quote it word for word, including bots on an API engine that have no shell.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "The Say why box grows as you type, and plain answers no longer carry a “Not checked” warning.",
+    "A full checkpoint store no longer deletes a quiet task's newest good run.",
+    "A hand-off result that fails to save is tried once more instead of going missing.",
+    "A bot waiting for a usage limit no longer looks free: its sidebar line says \"Back 16:42 · usage limit\".",
+    "Approval notifications say what the bot wants to do, such as clicking a named button, instead of an internal tool name.",
+    "A hand-off a usage limit stopped now says so, and who gets the result on Retry, instead of \"didn't pass its checks\".",
+    "The Inbox subtitle names the questions waiting on you instead of saying “Nothing new” above them.",
+    "The Docker image and the Mac app now include ffmpeg, so bots can read videos without you installing it."
+  ]
+}

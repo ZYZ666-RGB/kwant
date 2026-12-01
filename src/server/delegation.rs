@@ -136,13 +136,60 @@ async fn post_to_origin(
         tool_calls: None,
         tokens_used: 0,
     };
+    let kind = meta.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
     let extra = MessageExtra { thread_id: d.origin_thread_id.clone(), meta: Some(meta) };
-    let saved = state.db.insert_message_with(&msg, &extra).await.ok()?;
+    // Reserved up front, so the retry can't post the card twice (delegation-result-post-retries).
+    let id = uuid::Uuid::new_v4().to_string();
+    let post = PostAttempt { delegation_id: &d.id, kind: &kind, role, pause: POST_RETRY_PAUSE };
+    let saved = post.save(&state.db, &id, || state.db.insert_message_as(Some(&id), &msg, &extra)).await?;
     if let Some(t) = &d.origin_thread_id {
         let _ = state.db.touch_thread(t).await;
     }
     let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&saved).unwrap_or(Value::Null) });
     Some(saved.id)
+}
+
+/// How long [`post_to_origin`] waits before its one retry.
+const POST_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// One message [`post_to_origin`] posts for a hand-off: which one (for the log) and the pause
+/// before its retry.
+struct PostAttempt<'a> {
+    delegation_id: &'a str,
+    kind: &'a str,
+    role: &'a str,
+    pause: std::time::Duration,
+}
+
+impl PostAttempt<'_> {
+    /// Saves message `id` with `insert` (which must insert under that reserved id), and once more
+    /// after [`Self::pause`] if that fails, logging each failure (delegation-result-post-retries).
+    /// When the retry fails too but message `id` is there (the first insert landed though it
+    /// reported an error), that message is the result, so a card is never posted twice. `None`
+    /// only when neither try saved it: the hand-off's message is lost, and the log says so.
+    async fn save<F, Fut>(&self, db: &crate::db::Database, id: &str, mut insert: F) -> Option<Message>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<Message, crate::db::DbError>>,
+    {
+        let Self { delegation_id, kind, role, pause } = self;
+        let first = match insert().await {
+            Ok(saved) => return Some(saved),
+            Err(e) => e,
+        };
+        tracing::error!(delegation = %delegation_id, kind, role, message_id = id, error = %first, "couldn't post a hand-off message; retrying once");
+        tokio::time::sleep(*pause).await;
+        match insert().await {
+            Ok(saved) => Some(saved),
+            Err(e) => match db.get_message(id).await {
+                Ok(Some(saved)) => Some(saved),
+                _ => {
+                    tracing::error!(delegation = %delegation_id, kind, role, message_id = id, error = %e, "result not posted: the hand-off's message is lost");
+                    None
+                }
+            },
+        }
+    }
 }
 
 fn meta(kind: &str, d: &Delegation, specialist: &str) -> Value {
@@ -727,6 +774,9 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
         opts.delegation_id = Some(d.id.clone());
         opts.source = Some(super::bot_status::TurnSource::bot(&lead.name));
         opts.busy_slot = Some(slot.clone());
+        // #1480: an engine result flagged as an error (a provider's 400) ends the hand-off failed,
+        // never `completed` with the error as its result
+        opts.error_result_fails = true;
         let (scope, specialist) = (&scope, &specialist);
         // boxed, so the retry loop around the turn adds no stack to it
         async move {
@@ -2072,7 +2122,7 @@ pub async fn tool_delegate(state: &AppState, scope: &super::continuity::SelfScop
     } else {
         kwants.iter().filter(|k| k.id != lead.id && origin.member_ids.contains(&k.id)).collect()
     };
-    let Some(specialist) = kwants.iter().find(|k| k.id == to || k.name.eq_ignore_ascii_case(to)).cloned() else {
+    let Some(specialist) = kwants.iter().find(|k| k.id == to || crate::router::tags::answers_to(&k.name, to)).cloned() else {
         let names: Vec<&str> = pool.iter().map(|k| k.name.as_str()).collect();
         return (format!("No bot named '{to}'. You can delegate to: {}.", names.join(", ")), true);
     };
@@ -2317,5 +2367,100 @@ mod push_tests {
         assert_eq!(finished_push("Researcher", "Assistant", "Find hotels", "failed", &failed).1, "“Find hotels”: failed.");
         let keyed = Ok("Blocked: GitHub refused ghp_abcdefghijklmnop1234 so paste a new token.".to_string());
         assert!(!finished_push("Researcher", "Assistant", "PR", "completed", &keyed).1.contains("ghp_"));
+    }
+}
+
+#[cfg(test)]
+mod post_retry_tests {
+    use super::*;
+    use crate::db::{Database, DbError};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn card() -> NewMessage {
+        NewMessage {
+            channel_id: None,
+            direct_kwant_id: Some("lead".into()),
+            sender_role: "kwant".into(),
+            sender_id: "kwnt".into(),
+            text: "Researcher finished: Find hotels".into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        }
+    }
+
+    fn post() -> PostAttempt<'static> {
+        PostAttempt { delegation_id: "d1", kind: "delegation_result", role: "kwant", pause: std::time::Duration::ZERO }
+    }
+
+    fn busy() -> DbError {
+        DbError::Sqlx(sqlx::Error::Protocol("database is locked".into()))
+    }
+
+    async fn cards(db: &Database) -> usize {
+        db.list_messages("lead", 50).await.unwrap().len()
+    }
+
+    /// delegation-result-post-retries: a failed first insert (SQLite busy) is retried, and the
+    /// result card lands once, under the reserved id.
+    #[tokio::test]
+    async fn a_failed_post_is_retried_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let (msg, extra, id) = (card(), MessageExtra::default(), uuid::Uuid::new_v4().to_string());
+        let tries = AtomicUsize::new(0);
+        let saved = post()
+            .save(&db, &id, || async {
+                if tries.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err(busy());
+                }
+                db.insert_message_as(Some(&id), &msg, &extra).await
+            })
+            .await;
+        assert_eq!(saved.map(|m| m.id), Some(id.clone()));
+        assert_eq!(tries.load(Ordering::SeqCst), 2);
+        assert_eq!(cards(&db).await, 1);
+    }
+
+    /// When the retry fails too, nothing is posted and the caller gets `None`, as before.
+    #[tokio::test]
+    async fn two_failed_posts_post_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let tries = AtomicUsize::new(0);
+        let saved = post()
+            .save(&db, &id, || async {
+                tries.fetch_add(1, Ordering::SeqCst);
+                Err(busy())
+            })
+            .await;
+        assert!(saved.is_none());
+        assert_eq!(tries.load(Ordering::SeqCst), 2, "one retry, no more");
+        assert!(db.get_message(&id).await.unwrap().is_none());
+        assert_eq!(cards(&db).await, 0);
+    }
+
+    /// The first insert landed but reported an error: the retry hits the reserved id, and the
+    /// card that landed is the result. Exactly one card, never two.
+    #[tokio::test]
+    async fn a_post_that_landed_is_not_posted_twice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let (msg, extra, id) = (card(), MessageExtra::default(), uuid::Uuid::new_v4().to_string());
+        let tries = AtomicUsize::new(0);
+        let saved = post()
+            .save(&db, &id, || async {
+                let saved = db.insert_message_as(Some(&id), &msg, &extra).await;
+                if tries.fetch_add(1, Ordering::SeqCst) == 0 {
+                    saved.unwrap();
+                    return Err(busy());
+                }
+                saved
+            })
+            .await;
+        assert_eq!(saved.map(|m| m.id), Some(id.clone()));
+        assert_eq!(tries.load(Ordering::SeqCst), 2);
+        assert_eq!(cards(&db).await, 1);
     }
 }

@@ -918,8 +918,15 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
             v["question"] = json!(q);
         }
     }
+    // done-rows-fold-handoffs: a finished hand-off folded into its team job's row has no row of
+    // its own (a failed or stuck one keeps it). The badge is unchanged, as on /api/away.
+    let folded = inbox_done::folded_ids(&team_jobs);
     let mut done_items = Vec::with_capacity(done.len());
     for (row, group, facts) in done {
+        // The row's `source` is `{kind: "delegation", delegation_id: row.id}`
+        if group == Group::Finished && row.kind == "delegation" && folded.contains(&row.id) {
+            continue;
+        }
         let mut v = away_item(row, group, seen);
         let unread = v["unread"].as_bool().unwrap_or(true);
         inbox_done::apply(&mut v, &facts, unread);

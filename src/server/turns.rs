@@ -959,7 +959,7 @@ mod tests {
         };
         let marks = || reg.board(|b| b.marks.get("k").cloned().unwrap_or_default());
         let status = || {
-            let input = super::super::bot_status::BotInput { kwant_id: "k".into(), turns: Vec::new(), questions: Vec::new(), marks: marks(), held: Vec::new() };
+            let input = super::super::bot_status::BotInput { kwant_id: "k".into(), turns: Vec::new(), questions: Vec::new(), marks: marks(), held: Vec::new(), limit_waits: Vec::new(), parked: None };
             super::super::bot_status::compute(&input, chrono::Utc::now())
         };
         // completed, then failed: failed

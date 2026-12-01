@@ -752,8 +752,15 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
     transform: translateY(0);
   }
 }
+/* df6a: the Framework sheet is a centred card from 768 px; it fades in instead of sliding up (Mira fix 5) */
+@media (min-width: 768px) {
+  .kw-dialog-panel.kw-sheet[data-fw-sheet] {
+    animation: kw-fade-in 160ms var(--kw-ease) both;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .kw-sheet {
+  .kw-sheet,
+  .kw-dialog-panel.kw-sheet[data-fw-sheet] {
     animation: none;
   }
 }

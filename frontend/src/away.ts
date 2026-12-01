@@ -372,6 +372,37 @@ export const awayApi = {
 };
 
 /**
+ * failed-handoff-retry (Mira's phone-day pass, fix 2): a failed or interrupted hand-off reruns through its board
+ * task (`POST /api/tasks/:id/retry` → delegation.rs `carry_on`), which sends the result back to the chat that asked
+ * and its lead. The server sets `task_id` only when such a task exists (away.rs `add_hand_off_task`); else null.
+ */
+export function handOffRetryTask(item: Pick<AwayItem, 'kind' | 'status' | 'task_id'>): string | null {
+  if (item.kind !== 'delegation' || (item.status !== 'failed' && item.status !== 'interrupted')) return null;
+  return typeof item.task_id === 'string' && item.task_id ? item.task_id : null;
+}
+/**
+ * The row's line when a hand-off Retry fails. The task route answers 409 when the task isn't failed anymore (it was
+ * retried already, or is running), which the approval wording would call "expired".
+ */
+export function handOffRetryError(err: unknown): string {
+  const status = err instanceof AwayError ? err.status : 0;
+  if (status === 409) return 'Already running again or finished, so there’s nothing to retry.';
+  if (status === 404) return 'Its task is gone, so there’s nothing to run again.';
+  const why = err instanceof Error && err.message ? err.message : 'something went wrong';
+  return `Couldn’t retry: ${why}`;
+}
+/**
+ * A 409 (the task is running, done or cancelled) or a 404 (the task is gone) can only answer the same way again, so
+ * the row drops its Retry and keeps the line. Network and server errors may pass on a second tap: Retry stays.
+ */
+export function handOffRetryFinal(err: unknown): boolean {
+  const status = err instanceof AwayError ? err.status : 0;
+  return status === 409 || status === 404;
+}
+/** What a hand-off Retry promises. The row names the helper, not the lead, so it says where instead of who. */
+export const HAND_OFF_RETRY_HINT = 'The result goes back to the chat that asked.';
+
+/**
  * 0.9.5: the one action a stopped item offers in place. An expired approval is retried from the Inbox
  * itself; every other stop resumes in its chat (the notice there has Retry or Continue, a browser step
  * its Done), so the row opens the chat.

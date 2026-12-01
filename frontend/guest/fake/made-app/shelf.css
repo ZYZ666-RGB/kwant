@@ -1,0 +1,32 @@
+/* The bot's own stylesheet for "Book swap: next read" (the worked example in style-guide.md section 5).
+   Lint-friendly: colours only from pocket.css tokens, no url(), no fonts, no position: fixed, motion off under reduced motion. */
+.shelf-card { gap: 12px; }
+.shelf { display: flex; align-items: flex-end; gap: 6px; height: 150px; padding: 0 6px; border-bottom: 6px solid var(--zinc-700); }
+.book { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: stretch; gap: 4px; }
+.book .n { text-align: center; font-size: 13px; line-height: 16px; font-weight: 700; color: var(--zinc-400); font-variant-numeric: tabular-nums; }
+.book.lead .n { color: var(--zinc-50); }
+.spine { border-radius: 4px 4px 0 0; display: flex; justify-content: center; align-items: flex-start; padding: 6px 0; overflow: hidden;
+  color: var(--kw-surface-rail); box-shadow: inset -3px 0 0 color-mix(in srgb, var(--kw-surface-rail) 22%, transparent), inset 0 3px 0 var(--kw-hairline-strong); }
+.spine span { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 11px; line-height: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-height: 100%; }
+.book.mine .spine { outline: 2px solid var(--sky-200); outline-offset: 2px; }
+/* Heights are class steps, never style=: v0 is 0 votes, v10 is the most. */
+.v0 { height: 40%; } .v1 { height: 46%; } .v2 { height: 52%; } .v3 { height: 58%; } .v4 { height: 64%; } .v5 { height: 70%; }
+.v6 { height: 76%; } .v7 { height: 82%; } .v8 { height: 88%; } .v9 { height: 94%; } .v10 { height: 100%; }
+.mvote .mtext b { font-weight: 700; }
+.you-voted { color: var(--sky-200); font-weight: 600; }
+
+/* Big screen */
+[data-surface="screen"] .stage { display: grid; grid-template-columns: 1.55fr 1fr; gap: 1.6vw; align-items: start; }
+[data-surface="screen"] .shelf { height: 30vw; gap: 0.8vw; padding: 0 1vw; border-bottom-width: 0.8vw; }
+[data-surface="screen"] .book { gap: 0.4vw; }
+[data-surface="screen"] .book .n { font-size: 2vw; line-height: 1.2; }
+[data-surface="screen"] .spine { border-radius: 0.5vw 0.5vw 0 0; padding: 1vw 0; }
+[data-surface="screen"] .spine span { font-size: 1.7vw; line-height: 1.2; }
+[data-surface="screen"] .adders { display: flex; gap: 0.8vw; padding: 0 1vw; }
+[data-surface="screen"] .adders > * { flex: 1; display: grid; justify-items: center; }
+[data-surface="screen"] .leadtitle { font-size: 2.9vw; line-height: 1.1; font-weight: 800; letter-spacing: -0.015em; overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .spine { transition: transform 160ms var(--kw-ease); }
+  .book.mine .spine { transform: translateY(-2px); }
+}

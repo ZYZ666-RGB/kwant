@@ -195,8 +195,8 @@ async fn next_frame(ws: &mut Ws) -> Value {
 #[tokio::test]
 async fn a_screen_link_after_the_remote_signed_in_leaves_the_remote_working() {
     let t = setup().await;
-    let addr = t.state.pocket.listener.addr().unwrap();
     let (code, host_key) = make(&t).await;
+    let addr = t.state.pocket.listener.addr().unwrap();
     // The remote signed in with the host key (v1) and holds a live socket
     let r = signin(&t, &code, json!({ "key": host_key })).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
@@ -231,8 +231,8 @@ async fn a_screen_link_after_the_remote_signed_in_leaves_the_remote_working() {
 #[tokio::test]
 async fn a_screen_session_only_watches() {
     let t = setup().await;
-    let addr = t.state.pocket.listener.addr().unwrap();
     let (code, _) = make(&t).await;
+    let addr = t.state.pocket.listener.addr().unwrap();
     let screen = linked(&t, &code, "screen").await;
     let r = host_state(&t, &code, &screen, Some("screen")).await;
     assert_eq!((r.status, r.body["viewer"].as_str()), (StatusCode::OK, Some("screen")));
@@ -266,8 +266,8 @@ async fn a_screen_session_only_watches() {
 #[tokio::test]
 async fn a_host_link_runs_the_game() {
     let t = setup().await;
-    let addr = t.state.pocket.listener.addr().unwrap();
     let (code, _) = make(&t).await;
+    let addr = t.state.pocket.listener.addr().unwrap();
     let remote = linked(&t, &code, "host").await;
     let r = host_state(&t, &code, &remote, None).await;
     assert_eq!((r.status, r.body["viewer"].as_str()), (StatusCode::OK, Some("host")));
@@ -386,8 +386,8 @@ async fn token_signins_share_the_signin_limit() {
 #[tokio::test]
 async fn rotating_the_host_key_drops_host_links_and_keeps_the_screen() {
     let t = setup().await;
-    let addr = t.state.pocket.listener.addr().unwrap();
     let (code, _) = make(&t).await;
+    let addr = t.state.pocket.listener.addr().unwrap();
     let remote = linked(&t, &code, "host").await;
     let screen = linked(&t, &code, "screen").await;
     let unspent_host = token(&t, &code, "host").await;

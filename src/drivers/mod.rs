@@ -748,6 +748,7 @@ impl TurnInput {
                 - `browser_upload` (files: one or more, each a path in your own folder, e.g. downloads/clip.mp4, or a chat attachment's id): answer a file picker the page has open. Refused if no picker is open. After you click the page's upload button, its result (or your next `browser_page`) has a note starting \"A file picker opened\"; then call browser_upload.\n\
                 - {ask_for_file}\n\
                 A download goes only into your own folder, under downloads/, never into the person's Downloads folder. Use the file only after the page state says \"Downloaded …\". \
+                To see what a downloaded video shows and says, use `watch_video` with its path (downloads/X). \
                 Every call returns the updated page and what changed, so you rarely need a separate read. If it says nothing changed or tells you to stop, don't repeat the action: try something else. \
                 The current page state and its clickable list are usually already in the request; act on them directly.\n\
                 {control_rules}",
@@ -801,7 +802,10 @@ impl TurnInput {
             let list = self
                 .teammates
                 .iter()
-                .map(|t| format!("- @{} ({})", t.name, t.title))
+                .map(|t| match crate::router::tags::mention_handle(&t.name) {
+                    h if h == t.name => format!("- @{h} ({})", t.title),
+                    h => format!("- @{h} ({}, {})", t.name, t.title),
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             format!(
@@ -815,7 +819,7 @@ impl TurnInput {
                 and give a teammate you hand work to the concrete task in the same sentence. kwnt limits how often one message may hand \
                 work on; a mention past a limit isn't sent and a \"Not sent to …\" notice in the chat says so: then don't say it was.",
                 list = list,
-                first = self.teammates[0].name,
+                first = crate::router::tags::mention_handle(&self.teammates[0].name),
             )
         };
 

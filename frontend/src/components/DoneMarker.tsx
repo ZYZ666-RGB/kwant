@@ -4,7 +4,7 @@
 
 import React from 'react';
 import { CircleCheck, Shield, ShieldCheck, ShieldHalf, ShieldX, type LucideIcon } from 'lucide-react';
-import { type CheckState, splitLine } from '../doneCheck';
+import { type CheckState, claimedNothing, splitLine } from '../doneCheck';
 import { DONE_WORD, type ReplyDone, doneLabel } from '../replyDone';
 import { Sticker } from './Sticker';
 
@@ -47,10 +47,10 @@ const LINE: Record<CheckState, { cls: string; Icon: LucideIcon }> = {
   not_checked: { cls: 'text-zinc-300', Icon: Shield },
 };
 
-/** The one line under a done reply's card, only when the Inbox item carries a check (#566/#577). */
+/** The one line under a done reply's card, only when the Inbox item carries a check (#566/#577), and never on a reply that claimed nothing (phone-day-minors). */
 export const DoneCheckLine: React.FC<{ done: ReplyDone }> = ({ done }) => {
   const c = done.checked;
-  if (!c) return null;
+  if (!c || claimedNothing(c, done.text)) return null;
   const { prefix, rest } = splitLine(c.state, c.line);
   const { cls, Icon } = LINE[c.state];
   return (

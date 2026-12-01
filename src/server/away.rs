@@ -157,7 +157,7 @@ fn masked_arguments(v: &Value) -> Value {
     }
 }
 
-fn clip_title(text: &str) -> String {
+pub(super) fn clip_title(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= TITLE_CHARS {
         return line;

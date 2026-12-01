@@ -345,3 +345,68 @@ async fn a_hand_off_that_failed_before_the_board_saw_it_gets_a_failed_card() {
     let again = card(&env, &d.id).await.unwrap();
     assert_eq!((again.id.as_str(), again.state.as_str()), (first.id.as_str(), "failed"));
 }
+
+/// The kwant line about the hand-off's card: in the card's chat, or its mission's.
+async fn card_lines(env: &Env, task: &Task) -> Vec<String> {
+    let mut places: Vec<String> = [task.channel_id.clone(), task.direct_kwant_id.clone(), task.thread_id.clone()].into_iter().flatten().collect();
+    if let Some(mid) = &task.mission_id {
+        if let Some(m) = env.state.db.get_mission(mid).await.unwrap() {
+            places.extend([m.channel_id.clone(), m.direct_kwant_id.clone(), m.thread_id.clone()].into_iter().flatten());
+        }
+    }
+    let mut out = Vec::new();
+    for p in places {
+        for m in env.state.db.list_messages(&p, 200).await.unwrap() {
+            let meta: Value = m.meta.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
+            if meta["kind"] == "mission" && meta["task_id"] == task.id.as_str() && !out.contains(&m.text) {
+                out.push(m.text);
+            }
+        }
+    }
+    out
+}
+
+async fn name(env: &Env, id: &str) -> String {
+    env.state.db.get_kwant(id).await.unwrap().unwrap().name
+}
+
+/// Mira's phone-day pass, fix #2 (limit-stop-says-so): a hand-off a usage limit stopped isn't a
+/// failed check. Its card's line says who hit the limit and that Retry sends it back to the lead,
+/// for kwant's own "every model is out" line and for an account's give-up notice alike.
+#[tokio::test]
+async fn a_hand_off_a_usage_limit_stopped_says_so_and_who_gets_the_retry() {
+    let env = setup().await;
+    let (specialist, lead) = (name(&env, &env.specialist).await, name(&env, &env.lead).await);
+    let errors = [
+        "Every model is out until 02:09 CET.".to_string(),
+        format!("⚠️ [{specialist}] The claude account \"Work\" is out of usage until 01:13 CET. Add another account under Settings › This space › Accounts, or wait for the limit to reset."),
+    ];
+    for (i, error) in errors.iter().enumerate() {
+        let d = quiet_delegation(&env, &format!("Compare three venues {i}")).await;
+        missions::listener::on_delegation(&env.state, &d.id).await;
+        assert_eq!(card_state(&env, &d.id).await, "working");
+        assert!(env.state.db.finish_delegation(&d.id, "failed", Some(error), None).await.unwrap());
+        missions::listener::on_delegation(&env.state, &d.id).await;
+        let task = card(&env, &d.id).await.unwrap();
+        assert_eq!(task.state, "failed");
+        let lines = card_lines(&env, &task).await;
+        let want = format!("Stopped: {specialist} hit a usage limit. Retry sends it again and the result goes back to {lead}.");
+        assert!(lines.contains(&want), "{error}: {lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("didn't pass its checks")), "{lines:?}");
+    }
+}
+
+/// Any other hand-off failure keeps today's line.
+#[tokio::test]
+async fn a_hand_off_that_failed_otherwise_keeps_its_failed_line() {
+    let env = setup().await;
+    let d = quiet_delegation(&env, "Pricing audit").await;
+    missions::listener::on_delegation(&env.state, &d.id).await;
+    assert!(env.state.db.finish_delegation(&d.id, "failed", Some("the CLI exited"), None).await.unwrap());
+    missions::listener::on_delegation(&env.state, &d.id).await;
+    let task = card(&env, &d.id).await.unwrap();
+    assert_eq!(task.state, "failed");
+    let lines = card_lines(&env, &task).await;
+    assert!(lines.contains(&"Failed: \"Pricing audit\" didn't pass its checks after 0 attempts. Retry it on the board.".to_string()), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("usage limit")), "{lines:?}");
+}

@@ -180,7 +180,7 @@ pub fn parse_take(reply: &str, bots: &[Kwant]) -> Result<Take, String> {
         plan.push(Step { title: bounded("a plan step's title", &s.title, 1, 120)?, done_when: bounded("a plan step's done_when", &s.done_when, 0, 300)? });
     }
     let bot = r.bot.as_deref().map(|b| b.trim().trim_start_matches('@')).filter(|b| !b.is_empty());
-    let bot = bot.and_then(|b| bots.iter().find(|k| k.name.eq_ignore_ascii_case(b) || k.id == b));
+    let bot = bot.and_then(|b| bots.iter().find(|k| crate::router::tags::answers_to(&k.name, b) || k.id == b));
     Ok(Take {
         title: bounded("title", &r.title, 1, 80)?,
         verdict: r.verdict,
@@ -291,7 +291,7 @@ pub fn preference(text: &str, bots: &[Kwant]) -> Vec<Kwant> {
     let lower = text.to_lowercase();
     let named = bots
         .iter()
-        .filter(|k| !k.name.trim().is_empty() && lower.contains(&format!("@{}", k.name.to_lowercase())))
+        .filter(|k| !k.name.trim().is_empty() && lower.contains(&format!("@{}", crate::router::tags::mention_handle(&k.name).to_lowercase())))
         .max_by_key(|k| k.name.chars().count());
     let mut out: Vec<Kwant> = named.into_iter().cloned().collect();
     for k in bots {
@@ -315,7 +315,7 @@ async fn free_bot(state: &AppState, idea: &Idea, now: DateTime<Utc>, taken: &[St
 
 // -- running a take ---------------------------------------------------------------------------
 
-fn emit(state: &AppState, idea_id: &str, status: &str, space_id: &str) {
+pub(crate) fn emit(state: &AppState, idea_id: &str, status: &str, space_id: &str) {
     let _ = state.event_sender.send(RuntimeEvent::IdeaUpdated { id: idea_id.into(), status: status.into(), space_id: space_id.into() });
 }
 
@@ -556,6 +556,8 @@ pub fn idea_json(i: &Idea) -> Value {
         "created_at": i.created_at,
         "updated_at": i.updated_at,
         "peeked_at": i.peeked_at,
+        // bot-drops-idea: the bot that left it with `idea_drop`, null when the person wrote it
+        "from_kwant_id": i.from_kwant_id,
     })
 }
 

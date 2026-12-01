@@ -168,6 +168,11 @@ jobs:
           for dep in libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 python3-venv xdg-utils; do
             echo "$depends" | grep -q "$dep" || { echo "::error::the .deb doesn't depend on $dep"; exit 1; }
           done
+          # Bots look inside videos with the system's ffmpeg (watch-videos part B); a recommendation, as
+          # kwant runs without it and says how to add it
+          recommends=$(dpkg-deb -f "$DEB" Recommends)
+          echo "Recommends: $recommends"
+          grep -qw ffmpeg <<< "$recommends" || { echo "::error::the .deb doesn't recommend ffmpeg"; exit 1; }
           du -h "$DEB" "$APPIMAGE"
       - name: Smoke test, headless (kwant --check)
         working-directory: apps/mac/target/release

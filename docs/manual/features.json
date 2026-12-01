@@ -1,0 +1,749 @@
+[
+  {
+    "id": "pocket-apps-switch",
+    "kind": "setting",
+    "title": "Turn pocket apps on or off",
+    "summary": "From kwant 0.10.0, Pocket apps are on unless you turned them off. Open Settings › All spaces › Bots on their own and switch Pocket apps on or off. While it's off, guests can't join and bots can't make pocket apps.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "Bots on their own",
+      "Pocket apps"
+    ],
+    "screen_id": "settings/app/bots",
+    "control_id": "pocket-apps",
+    "url": "https://kwant.si/pocket-apps#off",
+    "keywords": [
+      "turn on pocket apps",
+      "turn off pocket apps",
+      "enable pocket apps",
+      "disable pocket apps",
+      "pocket apps switch",
+      "pocket apps setting"
+    ]
+  },
+  {
+    "id": "kit-quiz",
+    "kind": "kit",
+    "kit": "quiz",
+    "title": "Pocket app: Quiz night",
+    "summary": "Ask a bot in any chat, for example \"Make a pub quiz for Friday, 4 rounds\". It writes and checks the questions, plays a dry run with 30 pretend players, then gives you a QR code. Guests play in their phone's browser with no account.",
+    "path": [],
+    "url": "https://kwant.si/pocket-apps#kits",
+    "keywords": [
+      "quiz",
+      "pub quiz",
+      "trivia",
+      "quiz night",
+      "make a quiz"
+    ]
+  },
+  {
+    "id": "kit-santa",
+    "kind": "kit",
+    "kit": "santa",
+    "title": "Pocket app: Secret Santa",
+    "summary": "Ask a bot in any chat for a Secret Santa. Guests join from a QR code on their phones, add wishes, and each one sees only their own match.",
+    "path": [],
+    "url": "https://kwant.si/pocket-apps#kits",
+    "keywords": [
+      "secret santa",
+      "gift exchange",
+      "santa"
+    ]
+  },
+  {
+    "id": "kit-gather",
+    "kind": "kit",
+    "kit": "gather",
+    "title": "Pocket app: RSVP, sign-up or vote",
+    "summary": "Ask a bot in any chat for an RSVP, a sign-up sheet or a vote. Guests answer from a link or QR code on their phones, with no account, and the bot keeps the list.",
+    "path": [],
+    "url": "https://kwant.si/pocket-apps#kits",
+    "keywords": [
+      "rsvp",
+      "sign-up sheet",
+      "signup",
+      "poll",
+      "vote",
+      "who is coming"
+    ]
+  },
+  {
+    "id": "kit-wall",
+    "kind": "kit",
+    "kit": "wall",
+    "title": "Pocket app: Photo wall",
+    "summary": "Ask a bot in any chat for a photo wall. Guests add photos from their phones, you approve them, and a TV or laptop shows the wall.",
+    "path": [],
+    "url": "https://kwant.si/pocket-apps#kits",
+    "keywords": [
+      "photo wall",
+      "share photos",
+      "party photos",
+      "slideshow"
+    ]
+  },
+  {
+    "id": "kit-desk",
+    "kind": "kit",
+    "kit": "desk",
+    "title": "Pocket app: Guest guide or booking desk",
+    "summary": "Ask a bot in any chat for a guest guide or a booking desk. Guests open it on their phones to ask questions or book a slot, and your bot answers.",
+    "path": [],
+    "url": "https://kwant.si/pocket-apps#kits",
+    "keywords": [
+      "guest guide",
+      "booking desk",
+      "book a slot",
+      "appointments",
+      "booking"
+    ]
+  },
+  {
+    "id": "kit-queue",
+    "kind": "kit",
+    "kit": "queue",
+    "title": "Pocket app: Queue ticket",
+    "summary": "Ask a bot in any chat for a queue. Guests take a ticket on their phones and see when it's their turn, so nobody stands in line.",
+    "path": [],
+    "url": "https://kwant.si/pocket-apps#kits",
+    "keywords": [
+      "queue",
+      "queue ticket",
+      "waiting line",
+      "take a number"
+    ]
+  },
+  {
+    "id": "kit-split",
+    "kind": "kit",
+    "kit": "split",
+    "title": "Pocket app: Split costs",
+    "summary": "Ask a bot in any chat to split costs for a trip. Everyone opens one link on their phone, with no account, adds what they paid, and kwant works out who pays whom. It only does the maths: nobody pays through kwant.",
+    "path": [],
+    "url": "https://kwant.si/pocket-apps#kits",
+    "keywords": [
+      "split costs",
+      "split the bill",
+      "trip costs",
+      "shared costs",
+      "who pays whom",
+      "settle up"
+    ]
+  },
+  {
+    "id": "kit-made",
+    "kind": "kit",
+    "kit": "made",
+    "title": "Pocket app: Make your own",
+    "summary": "When no ready-made pocket app fits, a bot can build its own from ready-made blocks. It needs its own setting, pocket_make, on as well as Pocket apps.",
+    "path": [],
+    "url": "https://kwant.si/pocket-apps",
+    "keywords": [
+      "make your own pocket app",
+      "custom pocket app",
+      "pocket make",
+      "build a pocket app"
+    ]
+  },
+  {
+    "id": "accounts-add",
+    "kind": "setting",
+    "title": "Add a Claude, Codex or Grok account",
+    "summary": "Open Settings › This space › Apps & accounts and, under AI accounts, press Add an account. Sign in with the CLI's own login or paste an API key. Keys are write-only: kwant never shows one again.",
+    "path": [
+      "Settings",
+      "This space",
+      "Apps & accounts",
+      "AI accounts",
+      "Add an account"
+    ],
+    "screen_id": "settings/apps",
+    "url": "https://kwant.si/docs/accounts#profiles",
+    "keywords": [
+      "add a claude account",
+      "add an account",
+      "add account",
+      "claude login",
+      "sign in claude",
+      "api key",
+      "codex account",
+      "grok account",
+      "claude subscription",
+      "connect claude"
+    ]
+  },
+  {
+    "id": "accounts-order",
+    "kind": "setting",
+    "title": "Order to use: which account goes first",
+    "summary": "AI accounts starts with Order to use: every account in the space in one list. When one runs out of usage, bots move to the next that still works, in this order. Use first moves an account to the top.",
+    "path": [
+      "Settings",
+      "This space",
+      "Apps & accounts",
+      "AI accounts",
+      "Order to use"
+    ],
+    "screen_id": "settings/apps",
+    "url": "https://kwant.si/docs/accounts#order",
+    "keywords": [
+      "order to use",
+      "account order",
+      "failover",
+      "runs out of usage",
+      "use first",
+      "usage limit"
+    ]
+  },
+  {
+    "id": "team-make",
+    "kind": "howto",
+    "title": "Make a team",
+    "summary": "Press New team in the sidebar under Team chats. A team has a handle, a mission, pinned team instructions, a workspace folder, a lead and members, and its own chat. Change it later with Manage in its header.",
+    "path": [
+      "Team chats",
+      "New team"
+    ],
+    "url": "https://kwant.si/docs/bots-and-teams#channels-teams",
+    "keywords": [
+      "make a team",
+      "create a team",
+      "new team",
+      "add a team",
+      "team lead"
+    ]
+  },
+  {
+    "id": "bot-make",
+    "kind": "howto",
+    "title": "Make a bot",
+    "summary": "Press New bot in the sidebar under Direct chats. Pick a persona or start blank, give it a soul and a model, then press Create. Change it later with Edit.",
+    "path": [
+      "Direct chats",
+      "New bot"
+    ],
+    "url": "https://kwant.si/docs/bots-and-teams#new-bot",
+    "keywords": [
+      "make a bot",
+      "create a bot",
+      "new bot",
+      "add a bot"
+    ]
+  },
+  {
+    "id": "routine-make",
+    "kind": "howto",
+    "title": "Schedule work with a routine",
+    "summary": "Press New routine under Settings › This space › Routines or in a bot's Routines tab, or just ask a bot (\"every morning at 8\"). Routines run on your own machine in your time zone.",
+    "path": [
+      "Settings",
+      "This space",
+      "Routines",
+      "New routine"
+    ],
+    "screen_id": "settings/routines",
+    "url": "https://kwant.si/docs/routines#routines",
+    "keywords": [
+      "routine",
+      "schedule",
+      "every morning",
+      "cron",
+      "new routine",
+      "recurring task",
+      "remind me"
+    ]
+  },
+  {
+    "id": "approvals-rule",
+    "kind": "setting",
+    "title": "How bots ask before acting",
+    "summary": "Each space picks its approval rule in Settings › This space › General: Ask before running commands, Ask only when risky, or Don't ask. A bot can follow the space or override it.",
+    "path": [
+      "Settings",
+      "This space",
+      "General"
+    ],
+    "screen_id": "settings/general",
+    "url": "https://kwant.si/docs/spaces#rules",
+    "keywords": [
+      "approval rule",
+      "approvals",
+      "ask before running commands",
+      "ask only when risky",
+      "don't ask",
+      "stop asking",
+      "approval mode"
+    ]
+  },
+  {
+    "id": "space-docs-add",
+    "kind": "setting",
+    "title": "Give your bots documents",
+    "summary": "Add files under Settings › This space › Documents (FAQ, policies, prices, catalogue). Every bot in the space can read and quote them with space_docs; only you add or remove them.",
+    "path": [
+      "Settings",
+      "This space",
+      "Documents"
+    ],
+    "screen_id": "settings/docs",
+    "url": "https://kwant.si/docs/spaces#contents",
+    "keywords": [
+      "documents",
+      "space documents",
+      "upload a document",
+      "faq file",
+      "knowledge base",
+      "add a file"
+    ],
+    "tools": [
+      "space_docs"
+    ]
+  },
+  {
+    "id": "skills-space",
+    "kind": "setting",
+    "title": "Skills",
+    "summary": "Bots propose skills and you approve them. Skills for the whole space are in Settings › This space › Skills; press Write a skill in a bot's Skills tab to add one yourself.",
+    "path": [
+      "Settings",
+      "This space",
+      "Skills"
+    ],
+    "screen_id": "settings/skills",
+    "url": "https://kwant.si/docs/memory-skills#skills",
+    "keywords": [
+      "skills",
+      "write a skill",
+      "add a skill",
+      "approve a skill"
+    ]
+  },
+  {
+    "id": "mcp-add",
+    "kind": "setting",
+    "title": "Add an MCP tool server",
+    "summary": "Open Settings › This space › Apps & accounts › Advanced to add an MCP server and choose which bots see its tools. Secrets stay masked, and risky tool calls ask you first.",
+    "path": [
+      "Settings",
+      "This space",
+      "Apps & accounts",
+      "Advanced"
+    ],
+    "screen_id": "settings/apps",
+    "url": "https://kwant.si/docs/mcp#add",
+    "keywords": [
+      "mcp",
+      "mcp server",
+      "add a tool server",
+      "tool server",
+      "new tools"
+    ]
+  },
+  {
+    "id": "telegram-pair",
+    "kind": "setting",
+    "title": "Connect Telegram",
+    "summary": "Set it up in Settings › This space › Apps & accounts › Advanced › Telegram: make your own Telegram bot, paste its token, then pair your Telegram account. Bots' replies, questions and approvals then reach your phone.",
+    "path": [
+      "Settings",
+      "This space",
+      "Apps & accounts",
+      "Advanced",
+      "Telegram"
+    ],
+    "screen_id": "settings/apps",
+    "url": "https://kwant.si/docs/telegram#set-up",
+    "keywords": [
+      "telegram",
+      "connect telegram",
+      "pair telegram",
+      "telegram alerts"
+    ]
+  },
+  {
+    "id": "phone-install",
+    "kind": "howto",
+    "title": "Use kwant on your phone",
+    "summary": "Open your kwant server in Safari or Chrome on the phone and add it to the Home Screen. On a computer, Settings › All spaces › General › Use kwant on your phone shows a QR code. There is no app store app.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "General",
+      "Use kwant on your phone"
+    ],
+    "screen_id": "settings/app",
+    "url": "https://kwant.si/docs/phone#install",
+    "keywords": [
+      "phone",
+      "iphone",
+      "android",
+      "mobile app",
+      "install on phone",
+      "home screen"
+    ]
+  },
+  {
+    "id": "own-tools-switch",
+    "kind": "setting",
+    "title": "Bots can use their own tools",
+    "summary": "Settings › All spaces › Bots on their own › Bots can use their own tools: delegating, asking you questions, sharing files, skills, searching earlier chats and keeping notes. Off, bots just reply.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "Bots on their own",
+      "Bots can use their own tools"
+    ],
+    "screen_id": "settings/app/bots",
+    "url": "https://kwant.si/docs/spaces#settings",
+    "keywords": [
+      "bots can use their own tools",
+      "own tools",
+      "bot tools off",
+      "tools switch"
+    ]
+  },
+  {
+    "id": "mission-board-switch",
+    "kind": "setting",
+    "title": "Show the Mission board",
+    "summary": "One board for all bot work, where a task is Verified only when a check passes. Turn it on with Show the Mission board in Settings › All spaces › Bots on their own.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "Bots on their own",
+      "Show the Mission board"
+    ],
+    "screen_id": "settings/app/bots",
+    "control_id": "mission-board",
+    "url": "https://kwant.si/docs/mission-board",
+    "keywords": [
+      "mission board",
+      "task board",
+      "show the mission board",
+      "missions"
+    ]
+  },
+  {
+    "id": "idea-jar-switch",
+    "kind": "setting",
+    "title": "Idea jar",
+    "summary": "Drop an idea in the Idea jar. When a bot is free, it writes a take: worth it or not, the effort, the risks and a short plan. Free bots peek in the jar while that switch is on in Settings › All spaces › Bots on their own.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "Bots on their own",
+      "Free bots peek in the idea jar"
+    ],
+    "screen_id": "settings/app/bots",
+    "control_id": "idea-jar",
+    "url": "https://kwant.si/docs/idea-jar",
+    "keywords": [
+      "idea jar",
+      "drop an idea",
+      "ideas"
+    ]
+  },
+  {
+    "id": "flight-school-switch",
+    "kind": "setting",
+    "title": "Flight School: limit what each bot may do on its own",
+    "summary": "Set each bot's tier per kind of work: Observe, Sandbox or Act. Bots earn a step up with a scorecard and only you grant it. Turn it on in Settings › All spaces › Bots on their own.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "Bots on their own",
+      "Flight School: limit what each bot may do on its own"
+    ],
+    "screen_id": "settings/app/bots",
+    "control_id": "flight-school",
+    "url": "https://kwant.si/docs/flight-school",
+    "keywords": [
+      "flight school",
+      "tier",
+      "observe sandbox act",
+      "limit what a bot may do"
+    ]
+  },
+  {
+    "id": "lessons-switch",
+    "kind": "setting",
+    "title": "Learn from earlier work",
+    "summary": "Failed checks, stalled turns, your send-backs and broken goals become short lessons a bot sees before similar work. Switch Learn from earlier work in Settings › All spaces › Bots on their own.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "Bots on their own",
+      "Learn from earlier work"
+    ],
+    "screen_id": "settings/app/bots",
+    "control_id": "lessons",
+    "url": "https://kwant.si/docs/lessons",
+    "keywords": [
+      "lessons",
+      "learn from earlier work",
+      "learn from mistakes"
+    ]
+  },
+  {
+    "id": "work-ahead-switch",
+    "kind": "setting",
+    "title": "Bots work ahead while I'm away",
+    "summary": "With Bots work ahead while I'm away on (Settings › All spaces › Bots on their own), when a chat has been quiet for 2 hours its lead finishes open checks and gets the next step ready. They never send, pay or contact anyone.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "Bots on their own",
+      "Bots work ahead while I’m away"
+    ],
+    "screen_id": "settings/app/bots",
+    "control_id": "work-ahead",
+    "url": "https://kwant.si/docs/routines#away",
+    "keywords": [
+      "work ahead",
+      "while i'm away",
+      "away mode"
+    ]
+  },
+  {
+    "id": "spend-stop",
+    "kind": "setting",
+    "title": "Daily spending stop",
+    "summary": "Settings › All spaces › Usage holds the daily spending stop, in tokens and dollars, with today's use under it. When today's stop is used up, bots pause and say so in the chat.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "Usage"
+    ],
+    "screen_id": "settings/app/usage",
+    "control_id": "spend-stop",
+    "url": "https://kwant.si/docs/telegram#safety",
+    "keywords": [
+      "spending stop",
+      "spending limit",
+      "usage",
+      "budget",
+      "cost limit"
+    ]
+  },
+  {
+    "id": "notifications",
+    "kind": "setting",
+    "title": "Notifications",
+    "summary": "Choose what notifies you, and turn on Notify me on this device, in Settings › All spaces › Notifications.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "Notifications"
+    ],
+    "screen_id": "settings/app/notifications",
+    "url": "https://kwant.si/docs/phone#what",
+    "keywords": [
+      "notifications",
+      "notify me",
+      "alerts",
+      "push notifications"
+    ]
+  },
+  {
+    "id": "import-export",
+    "kind": "setting",
+    "title": "Import and export a space",
+    "summary": "Settings › This space › Import & export brings bots in or exports the whole space to a file.",
+    "path": [
+      "Settings",
+      "This space",
+      "Import & export"
+    ],
+    "screen_id": "settings/import",
+    "url": "https://kwant.si/docs/spaces#import",
+    "keywords": [
+      "import bots",
+      "export a space",
+      "backup",
+      "import & export"
+    ]
+  },
+  {
+    "id": "whats-new",
+    "kind": "howto",
+    "title": "What's new in kwant",
+    "summary": "Settings › All spaces › General shows the running version, whether a newer one is out, and What's new in that version.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "General",
+      "What’s new"
+    ],
+    "screen_id": "settings/app",
+    "url": "https://kwant.si/docs/install",
+    "keywords": [
+      "what's new",
+      "release notes",
+      "changelog",
+      "which version",
+      "update kwant"
+    ]
+  },
+  {
+    "id": "tool-ask-user",
+    "kind": "tool",
+    "title": "Bots ask you a question",
+    "summary": "A bot can ask you a question with choices as a card in the chat and wait for your answer, instead of guessing.",
+    "path": [],
+    "url": "https://kwant.si/docs/telegram#alerts",
+    "keywords": [
+      "ask user",
+      "bot asks a question",
+      "question card"
+    ],
+    "tools": [
+      "ask_user"
+    ]
+  },
+  {
+    "id": "tool-memory",
+    "kind": "tool",
+    "title": "What bots remember",
+    "summary": "Bots keep short notes from your chats, such as preferences, decisions and names, and update a note when a fact changes. Notes stay on your machine and you can edit them.",
+    "path": [],
+    "url": "https://kwant.si/docs/memory-skills#memory",
+    "keywords": [
+      "memory",
+      "remember",
+      "bot notes",
+      "forget",
+      "what bots remember"
+    ],
+    "tools": [
+      "memory_add",
+      "memory_update"
+    ]
+  },
+  {
+    "id": "tool-search-history",
+    "kind": "tool",
+    "title": "Search earlier chats",
+    "summary": "Bots search earlier messages in chats they can see, so you can refer to something said before.",
+    "path": [],
+    "url": "https://kwant.si/docs/memory-skills#search",
+    "keywords": [
+      "search history",
+      "search chats",
+      "earlier chats",
+      "find a message"
+    ],
+    "tools": [
+      "search_history"
+    ]
+  },
+  {
+    "id": "tool-delegate",
+    "kind": "tool",
+    "title": "Bots hand work to each other",
+    "summary": "A bot can hand part of a request to a teammate with an @mention or delegate, follow its progress, and get the result back.",
+    "path": [],
+    "url": "https://kwant.si/docs/bots-and-teams#handoffs",
+    "keywords": [
+      "delegate",
+      "handoff",
+      "hand off",
+      "hand work to another bot"
+    ],
+    "tools": [
+      "delegate",
+      "delegation_status"
+    ]
+  },
+  {
+    "id": "tool-browser",
+    "kind": "tool",
+    "title": "The bot browser",
+    "summary": "Bots open web pages, click and type in their own browser, which you watch live in the side panel, and quote pages word for word. It runs on your Chrome or in Docker.",
+    "path": [],
+    "url": "https://kwant.si/docs/browser",
+    "keywords": [
+      "browser",
+      "browse the web",
+      "open a website",
+      "watch the bot browse"
+    ],
+    "tools": [
+      "browser_open",
+      "browser_page",
+      "browser_act",
+      "browser_cite"
+    ]
+  },
+  {
+    "id": "tool-attachments",
+    "kind": "tool",
+    "title": "Files in a chat",
+    "summary": "Attach files to a chat and bots read them; bots share files back the same way. Press Keep on a file to put it in Documents so bots can read it in any chat.",
+    "path": [],
+    "url": "https://kwant.si/docs/spaces#contents",
+    "keywords": [
+      "attach a file",
+      "attachments",
+      "share a file",
+      "upload to chat"
+    ],
+    "tools": [
+      "list_attachments",
+      "read_attachment",
+      "share_file"
+    ]
+  },
+  {
+    "id": "tool-watch-video",
+    "kind": "tool",
+    "title": "Bots watch videos",
+    "summary": "Attach a video or let a bot download one. The bot sees a storyboard of its frames and, with an OpenAI API key in Apps & accounts, reads what is said and when.",
+    "path": [],
+    "url": "https://kwant.si/docs/accounts",
+    "keywords": [
+      "watch a video",
+      "video",
+      "transcribe a video",
+      "youtube"
+    ],
+    "tools": [
+      "watch_video"
+    ]
+  },
+  {
+    "id": "tool-bot-files",
+    "kind": "tool",
+    "title": "Bots read their own folder",
+    "summary": "A bot without a shell can still list and read the files in its own folder. These reads never change anything.",
+    "path": [],
+    "url": "https://kwant.si/docs/bots-and-teams#new-bot",
+    "keywords": [
+      "read a file",
+      "bot folder",
+      "list files"
+    ],
+    "tools": [
+      "read_file",
+      "list_dir"
+    ]
+  },
+  {
+    "id": "tool-kwant-help",
+    "kind": "tool",
+    "title": "Ask a bot how kwant works",
+    "summary": "Any bot answers \"how do I…\" questions about kwant from this built-in manual, shows where it is in the app, and says so when something isn't in the manual instead of guessing.",
+    "path": [],
+    "url": "https://kwant.si/docs/quickstart",
+    "keywords": [
+      "kwant help",
+      "how does kwant work",
+      "kwant manual",
+      "guide"
+    ],
+    "tools": [
+      "kwant_help"
+    ]
+  }
+]

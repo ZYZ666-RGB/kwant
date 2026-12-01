@@ -1,0 +1,22 @@
+<header>
+  <h2>Pick our next read</h2>
+  <p class="lead">Add a book you'd swap, then vote. The tallest book wins.</p>
+</header>
+<section class="mb shelf-card" aria-labelledby="sh">
+  <h3 id="sh" class="mline"><span class="sp">The shelf</span><span id="tot" class="mtag plain"></span></h3>
+  <div id="shelf" class="shelf" role="img"></div>
+  <p id="empty" class="mempty" hidden>No books yet. Be the first to add one.</p>
+</section>
+<section class="mb" aria-labelledby="vh">
+  <h3 id="vh">Vote for the next read</h3>
+  <ul id="board" class="mboard"></ul>
+  <p id="hint" class="small"></p>
+</section>
+<section class="mb" aria-labelledby="ah">
+  <h3 id="ah">Add a book</h3>
+  <label class="mfield"><span class="lbl">Title <small>up to 80</small></span><input id="title" class="input" maxlength="80" autocomplete="off" aria-describedby="title-err"></label>
+  <p id="title-err" class="err" aria-live="polite"></p>
+  <label class="mfield"><span class="lbl">Author <small>if you know it</small></span><input id="author" class="input" maxlength="60" autocomplete="off"></label>
+  <button id="add" class="gbtn" type="button">Put it on the shelf</button>
+  <p id="left" class="small"></p>
+</section>

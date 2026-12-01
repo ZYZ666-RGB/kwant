@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, Users, ChevronDown, Settings, Settings2, X, Crown, UserPlus, Pencil, Inbox, Search, Split, Hand, MoreHorizontal, UserMinus, MessageSquare, KanbanSquare, CalendarClock } from 'lucide-react';
+import { Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, Users, ChevronDown, Settings, Settings2, X, Crown, UserPlus, Pencil, Inbox, Search, Split, Hand, MoreHorizontal, UserMinus, MessageSquare, KanbanSquare, CalendarClock, Boxes } from 'lucide-react';
+import { NewTag } from './NewTag';
+import { markNewSeen } from '../whatsNew';
 import { ModernAvatar, modelBadgeSnapshot, useModelBadge } from './ModernAvatar';
 import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
@@ -175,6 +177,9 @@ export interface SidebarProps {
   /** Shows the Mission board row; the server's mission_board setting decides. */
   missionBoard?: boolean;
   missionsActive?: boolean;
+  /** kg1: the Pocket apps page. Without the opener the row isn't drawn. */
+  pocketAppsActive?: boolean;
+  onOpenPocketApps?: () => void;
   onOpenMissions?: () => void;
   /** Routines setup A (0.9.9): opens Space settings › Routines. Without it the row isn't drawn. */
   onOpenRoutines?: () => void;
@@ -404,6 +409,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenParallel,
   missionBoard = false,
   missionsActive = false,
+  pocketAppsActive = false,
+  onOpenPocketApps,
   devDeskActive = false,
   onOpenDevDesk,
   onOpenMissions,
@@ -1199,6 +1206,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button type="button" onClick={onOpenRoutines} className={navRow(false)} data-routines-row>
             <CalendarClock size={15} className="text-zinc-500" aria-hidden="true" />
             <span className="truncate flex-1">Routines</span>
+          </button>
+          )}
+          {onOpenPocketApps && (
+          <button
+            type="button"
+            onClick={() => {
+              markNewSeen('pocket-apps');
+              onOpenPocketApps();
+            }}
+            aria-current={pocketAppsActive ? 'page' : undefined}
+            className={navRow(pocketAppsActive)}
+            data-pocket-apps-row
+          >
+            <Boxes size={15} className={pocketAppsActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
+            <span className="truncate flex-1">Pocket apps</span>
+            <NewTag id="pocket-apps" />
           </button>
           )}
           {rowPlace.top.filter((k) => k !== 'missions').map(moreRow)}

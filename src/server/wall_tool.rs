@@ -45,7 +45,7 @@ pub async fn enabled(state: &AppState) -> bool {
 pub fn tool() -> Value {
     json!({
         "name": TOOL,
-        "description": "Make a photo wall for a party or event: guests scan a QR or open a link on their phones and send their party photos \
+        "description": "Pocket app: make a photo wall for a party or event: guests scan a QR or open a link on their phones and send their party photos \
             (no app, no account). Each photo waits for the person's OK; approved ones show as a slideshow on a TV or big screen, and the \
             person downloads them all as a zip. Location and camera data are removed from every photo. Call it first with no arguments to \
             get the fields and rules, then with the whole wall: it checks it, opens it and answers with the guest link. Ask the person at \
@@ -165,7 +165,7 @@ pub(crate) fn build_spec(w: &Value, now: DateTime<Utc>) -> Result<Value, String>
 
 pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult {
     if !enabled(state).await {
-        return fail("Pocket apps are off on this kwant.");
+        return fail(format!("Pocket apps are off on this kwant. The person can turn them on in {}.", crate::pocket::SWITCH_PAGE));
     }
     let w = match wall_arg(args) {
         Ok(Some(w)) => w,

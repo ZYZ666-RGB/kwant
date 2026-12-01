@@ -37,10 +37,33 @@ export interface Memory {
 /** Most pinned notes per bot (the server's MAX_PINNED_PER_KWANT). */
 export const MAX_PINNED = 10;
 
-/** The Memory tab's order: pinned first, then newest first. Takes the API's oldest-first list. */
+const when = (iso: string | undefined) => {
+  const t = iso ? Date.parse(iso) : NaN;
+  return Number.isNaN(t) ? 0 : t;
+};
+
+/**
+ * The Memory tab's order: pinned first, then last changed first (`updated_at`, ties by `created_at`), so a note
+ * that was just edited comes to the top. Takes the API's oldest-first list; full ties keep the newest-made first.
+ */
 export const memoriesForDisplay = (list: Memory[]): Memory[] => {
   const newest = [...list].reverse();
-  return [...newest.filter((m) => m.pinned), ...newest.filter((m) => !m.pinned)];
+  const byChange = (a: Memory, b: Memory) =>
+    when(b.updated_at) - when(a.updated_at) || when(b.created_at) - when(a.created_at);
+  return [...newest.filter((m) => m.pinned).sort(byChange), ...newest.filter((m) => !m.pinned).sort(byChange)];
+};
+
+/** The Memory tab shows "Find a note" once a bot has more notes than this. */
+export const MEMORY_FIND_FROM = 8;
+
+/** Lower case, accents dropped, spaces collapsed: "Café  MILL" and "cafe mill" compare equal. */
+export const foldForFind = (s: string): string =>
+  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+/** The notes whose text contains `query` (case- and accent-insensitive). An empty query keeps them all. */
+export const findMemories = (list: Memory[], query: string): Memory[] => {
+  const q = foldForFind(query);
+  return q ? list.filter((m) => foldForFind(m.text).includes(q)) : list;
 };
 
 export type Weekday = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
@@ -135,6 +158,7 @@ export type NotifyKind =
   | 'automation_suggested'
   | 'tier_proposed'
   | 'fact_disputed'
+  | 'fact_proposed'
   | 'spend_stopped'
   | 'turn_stopped';
 export const NOTIFY_KINDS: Array<{ id: NotifyKind; label: string }> = [
@@ -148,6 +172,7 @@ export const NOTIFY_KINDS: Array<{ id: NotifyKind; label: string }> = [
   { id: 'question_asked', label: 'A bot has a question for you' },
   { id: 'human_step', label: 'A bot needs you in the browser or in Tools' },
   { id: 'fact_disputed', label: 'Two saved facts disagree' },
+  { id: 'fact_proposed', label: 'A bot proposes a shared fact' },
 ];
 
 /** Only the Mac app sends it (and only its server accepts it), so it is listed there alone. */
@@ -203,6 +228,7 @@ export const TOAST_KINDS: NotifyKind[] = [
   'automation_suggested',
   'tier_proposed',
   'fact_disputed',
+  'fact_proposed',
 ];
 
 export interface NotifyEvent {
@@ -719,9 +745,11 @@ export function onContinuity<T extends ContinuityEvent['type']>(
 // ---------------------------------------------------------------------------
 // API
 
-async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, url: string, body?: unknown, keepalive = false): Promise<T> {
   const res = await fetch(url, {
     method,
+    // keepalive lets a delete sent while the page closes still reach the server
+    ...(keepalive ? { keepalive: true } : {}),
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -767,12 +795,14 @@ export const continuityApi = {
     request<Memory>('PATCH', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, { text }),
   pinMemory: (kwantId: string, id: string, pinned: boolean) =>
     request<Memory>('PATCH', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, { pinned }),
-  removeMemory: (kwantId: string, id: string) => request<void>('DELETE', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`),
+  removeMemory: (kwantId: string, id: string, keepalive = false) =>
+    request<void>('DELETE', `/api/kwants/${enc(kwantId)}/memories/${enc(id)}`, undefined, keepalive),
 
   routines: () => request<Routine[]>('GET', '/api/routines'),
   createRoutine: (body: RoutineInput) => changed(null, request<Routine>('POST', '/api/routines', body)),
   updateRoutine: (id: string, body: Partial<RoutineInput>) => changed(id, request<Routine>('PATCH', `/api/routines/${enc(id)}`, body)),
-  removeRoutine: (id: string) => changed(id, request<void>('DELETE', `/api/routines/${enc(id)}`)),
+  removeRoutine: (id: string, keepalive = false) =>
+    changed(id, request<void>('DELETE', `/api/routines/${enc(id)}`, undefined, keepalive)),
   runRoutine: (id: string) => request<RoutineRun>('POST', `/api/routines/${enc(id)}/run`),
   routineRuns: (id: string, limit = 20) => request<RoutineRun[]>('GET', `/api/routines/${enc(id)}/runs?limit=${limit}`),
 };

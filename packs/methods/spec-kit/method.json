@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "spec-kit",
+  "name": "Spec Kit",
+  "best_for": "New features where the spec is the contract.",
+  "roles": [],
+  "stages": [],
+  "tracks": { "all": [], "fewer": null },
+  "detect": [".specify/"],
+  "files_line": "Writes its files in .specify/ in your repo.",
+  "source": {
+    "repo": "https://github.com/github/spec-kit",
+    "version": "",
+    "commit": "",
+    "license": "MIT",
+    "attribution": "GitHub",
+    "trademark_note": "",
+    "telemetry_off_env": { "DO_NOT_TRACK": "1" }
+  },
+  "cost_line": null,
+  "available": false
+}

@@ -30,6 +30,8 @@ on:
     paths:
       - "apps/mac/**"
       - ".github/workflows/mac.yml"
+      - "packaging/ffmpeg/**"
+      - "scripts/ffmpeg_watch_smoke.sh"
       - "scripts/mac_latest_json.py"
       - "scripts/minisign_verify.py"
   push:
@@ -96,8 +98,9 @@ jobs:
     # 0.9.5's tag build among them. Then 54-64 min for 0.9.50-0.9.53 (0.9.50: 64, 0.9.51: 60, 0.9.52: 54,
     # 0.9.53: ~63), and 0.9.53's first tag run hit its 65-min cap (job 85 min), so the step gets 90 and
     # the job keeps the same ~45-min margin for the steps after it. windows-release.yml waits 160 min
-    # for this release.
-    timeout-minutes: 135
+    # for this release. Nov 29 (watch-videos part B): +10 for building the app's ffmpeg, which a tag build
+    # always does from source (no cache), so the margin stays the same.
+    timeout-minutes: 145
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -115,6 +118,29 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/mac
+      # The app ships its own ffmpeg and ffprobe (tauri.macos.conf.json externalBin), so bots can look inside
+      # videos on a Mac without Homebrew: FFmpeg from the pinned, sha256-checked tarball, LGPL, universal
+      # (packaging/ffmpeg/mac.sh). tauri-build checks they exist, so this comes before the first cargo run.
+      # Pull requests reuse a build of the same packaging/ffmpeg; a tag build always builds from source.
+      - name: Cached ffmpeg for the app (pull requests only)
+        id: ffmpeg-cache
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/cache@v4
+        with:
+          path: apps/mac/binaries
+          key: ffmpeg-mac-${{ hashFiles('packaging/ffmpeg/**') }}
+      - name: Build ffmpeg and ffprobe for the app (universal, LGPL)
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 30
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euo pipefail
+          command -v nasm > /dev/null || brew install nasm
+          start=$(date +%s)
+          packaging/ffmpeg/mac.sh apps/mac/binaries
+          echo "::notice::ffmpeg for the app built in $(( $(date +%s) - start )) s"
       - name: Unit tests (PATH merge, port choice)
         working-directory: apps/mac
         run: cargo test --locked
@@ -211,6 +237,14 @@ jobs:
           lipo -archs "$app/Contents/MacOS/kwant"
           lipo -archs "$app/Contents/MacOS/kwant" | grep -q arm64
           lipo -archs "$app/Contents/MacOS/kwant" | grep -q x86_64
+          # the app's own ffmpeg and ffprobe (video::tools() takes them before PATH and Homebrew), universal,
+          # signed with the app, with FFmpeg's license
+          for tool in ffmpeg ffprobe; do
+            lipo -archs "$app/Contents/MacOS/$tool" | grep -q arm64
+            lipo -archs "$app/Contents/MacOS/$tool" | grep -q x86_64
+          done
+          grep -q "GNU LESSER GENERAL PUBLIC LICENSE" "$app/Contents/Resources/LICENSE-ffmpeg.txt"
+          ls -l "$app/Contents/MacOS"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -dv "$app" 2>&1 | grep -E "Signature|Identifier|Format"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Contents/Info.plist"
@@ -263,6 +297,41 @@ jobs:
         run: |
           macos/kwant.app/Contents/MacOS/kwant --check
           arch -x86_64 macos/kwant.app/Contents/MacOS/kwant --check
+      # Each test clip read the way src/server/video.rs reads one (forced demuxer, file protocol only), by the
+      # app's ffmpeg on both halves: the probe, a JPEG frame, Part A's frames-then-sheet passes and audio.m4a
+      # (scripts/ffmpeg_watch_smoke.sh), and 16 kHz mono WAV audio.
+      - name: The app's ffmpeg reads the test clips (arm64 and x86_64)
+        working-directory: apps/mac/target/universal-apple-darwin/release/bundle
+        run: |
+          set -euo pipefail
+          bin=macos/kwant.app/Contents/MacOS
+          clips="$GITHUB_WORKSPACE/tests/fixtures"
+          magic() { head -c "$2" "$1" | od -An -tx1 | tr -d ' \n'; }
+          conf=$("$bin/ffmpeg" -hide_banner -buildconf)
+          if grep -q -- "--enable-gpl" <<< "$conf"; then echo "::error::the app's ffmpeg is a GPL build"; exit 1; fi
+          for a in arm64 x86_64; do
+            version=$(arch -$a "$bin/ffprobe" -version); echo "$a: ${version%%$'\n'*}"
+            for pair in testsrc.mp4:mov testsrc.mov:mov testsrc.webm:matroska; do
+              clip=${pair%%:*} fmt=${pair#*:}
+              inopts=(-protocol_whitelist file -f "$fmt")
+              [ "$fmt" = mov ] && inopts+=(-enable_drefs 0)
+              arch -$a "$bin/ffprobe" -v error "${inopts[@]}" -show_entries format=duration:stream=codec_type,codec_name \
+                -of compact "file:$clips/$clip"
+              arch -$a "$bin/ffmpeg" -nostdin -v error -threads 2 "${inopts[@]}" -ss 1 -i "file:$clips/$clip" -map 0:v:0 \
+                -frames:v 1 -vf "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease" \
+                -q:v 5 -f image2pipe -c:v mjpeg - > "$RUNNER_TEMP/frame.jpg"
+              test "$(magic "$RUNNER_TEMP/frame.jpg" 3)" = ffd8ff
+            done
+            # Part A's own passes, as video.rs runs them: frames to f01.jpg…, then the contact sheet read back
+            # from those JPEGs (the image2 demuxer). Fails if a pass writes no sheet.
+            RUN="arch -$a" sh "$GITHUB_WORKSPACE/scripts/ffmpeg_watch_smoke.sh" "$PWD/$bin/ffmpeg" "$PWD/$bin/ffprobe" \
+              "$clips" "$RUNNER_TEMP/watch-$a"
+            arch -$a "$bin/ffmpeg" -nostdin -v error -protocol_whitelist file -f mov -enable_drefs 0 \
+              -i "file:$clips/testsrc.mp4" -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le -f wav - > "$RUNNER_TEMP/audio.wav"
+            test "$(magic "$RUNNER_TEMP/audio.wav" 4)" = 52494646
+          done
+          du -sh macos/kwant.app "$bin/ffmpeg" "$bin/ffprobe"
+          ls -l dmg/*.dmg
       - name: Smoke test, the real app from the .dmg
         run: |
           set -euo pipefail

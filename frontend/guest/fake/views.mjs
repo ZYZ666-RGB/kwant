@@ -227,7 +227,8 @@ export class FakeBox {
 export const order = ['join', 'join-solo', 'lobby', 'rejoin', 'away', 'full', 'ended', 'choice', 'text', 'number', 'picture', 'locked', 'right', 'near', 'overturned', 'wrong', 'between', 'paused', 'removed', 'missing'];
 
 /** The policy pa1 sends with GET /p/<code>, exactly as in pa1/brief.md. */
-export const CSP = "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+// pa12 P1 (G2): frame-src, object-src and worker-src named, so a later change to default-src can't widen frames.
+export const CSP = "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-src 'self'; object-src 'none'; worker-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
 
 /** A tiny pixel picture for the picture question (a kiwi cut in half). */
 export const KIWI_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 20" shape-rendering="crispEdges"><rect width="32" height="20" fill="#120e26"/><rect x="8" y="2" width="16" height="16" fill="#7a5230"/><rect x="9" y="3" width="14" height="14" fill="#8fd14f"/><rect x="13" y="7" width="6" height="6" fill="#f2f7d9"/><rect x="11" y="6" width="1" height="1" fill="#1d1840"/><rect x="20" y="6" width="1" height="1" fill="#1d1840"/><rect x="11" y="13" width="1" height="1" fill="#1d1840"/><rect x="20" y="13" width="1" height="1" fill="#1d1840"/><rect x="15" y="5" width="1" height="1" fill="#1d1840"/><rect x="16" y="14" width="1" height="1" fill="#1d1840"/></svg>`;

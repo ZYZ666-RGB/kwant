@@ -2,7 +2,8 @@
 //! the bot's files, instead of reaching nobody as `[image: image/png]`.
 //!
 //! [`finish`] runs on every successful call kwnt makes itself ([`super::session::McpToolSession`],
-//! so API engines and the CLI gateway both get it):
+//! so API engines and the CLI gateway both get it), except to kwnt's own tools
+//! ([`saves_media_for`]):
 //! - `image` and `audio` parts and `resource` parts with a `blob` are decoded, stored and posted
 //!   through the turn's [`MediaSink`] (the bot's file share: sha256 dedupe, the 20 MB / 100 MB
 //!   caps). The model gets one line per file ("Image saved in this chat as … (id …)"), never the
@@ -285,6 +286,13 @@ impl Saver<'_> {
         self.saved += 1;
         Ok(saved)
     }
+}
+
+/// Whether a server's files are saved in the chat ([`finish`], and the CLI's media hook): every
+/// server but kwnt's own (`kwnt`, `kwnt_tools`). Their results are kwnt's own: `read_attachment`
+/// returns a file already in the chat, and a screenshot is shared by its tool only when asked.
+pub fn saves_media_for(server: &str) -> bool {
+    !server.eq_ignore_ascii_case(super::RESERVED_SERVER_NAME) && !server.eq_ignore_ascii_case(super::SELF_SERVER_NAME)
 }
 
 /// The text the model gets for a successful call: [`ToolCallResult::text`], with every file part

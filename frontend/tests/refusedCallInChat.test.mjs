@@ -33,7 +33,8 @@ const chatProps = (settledApprovals) => ({
   title: 'Shop', subtitle: '', messages: [], streamingText: '', streamingThinking: '', isStreaming: false,
   pendingApprovals: [], settledApprovals, onSendMessage: () => {}, onResolveApproval: () => {}, kwants: [], teams: [],
 });
-const LINE = "A customer&#x27;s message tried to use memory search. It didn&#x27;t run, because nobody allowed it.";
+// bot-remembers-minors: kwant's own note tools read in words ("look through its notes"), not "use memory search".
+const LINE = "A customer&#x27;s message tried to look through its notes. It didn&#x27;t run, because nobody allowed it.";
 
 test('a refused row with a thread link is drawn only in that thread, as one quiet line with no buttons', () => {
   const settled = a.refusedFromRecords([refusedRow()], now);

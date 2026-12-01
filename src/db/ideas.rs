@@ -38,6 +38,18 @@ pub struct Idea {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub peeked_at: Option<DateTime<Utc>>,
+    /// bot-drops-idea: the bot that left it with `idea_drop`; `None` when the person wrote it.
+    pub from_kwant_id: Option<String>,
+}
+
+/// What [`Database::drop_bot_idea`] did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BotDrop {
+    Added(Box<Idea>),
+    /// An open idea (new, peeking or ready) in the space already says the same.
+    AlreadyOpen,
+    /// The bot already left `per_day` ideas since the start of the day.
+    DailyLimit,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
@@ -108,6 +120,13 @@ impl Database {
         if has_cause.is_none() {
             sqlx::query("ALTER TABLE idea_takes ADD COLUMN cause TEXT").execute(&self.pool).await?;
         }
+        // bot-drops-idea: add-only, NULL for every idea the person wrote
+        let has_from: Option<(String,)> =
+            sqlx::query_as("SELECT name FROM pragma_table_info('ideas') WHERE name = 'from_kwant_id'").fetch_optional(&self.pool).await?;
+        if has_from.is_none() {
+            sqlx::query("ALTER TABLE ideas ADD COLUMN from_kwant_id TEXT").execute(&self.pool).await?;
+        }
+        sqlx::query("CREATE INDEX IF NOT EXISTS ideas_from_kwant ON ideas (from_kwant_id, created_at)").execute(&self.pool).await?;
         // A restart mid-take leaves nothing peeking: the idea goes back in the jar
         let now = Utc::now();
         sqlx::query("UPDATE idea_takes SET status = 'failed', error = 'interrupted by a restart', cause = 'restart', finished_at = ? WHERE status = 'running'")
@@ -133,6 +152,48 @@ impl Database {
         .bind(now)
         .fetch_one(&self.pool)
         .await?)
+    }
+
+    /// bot-drops-idea: `kwant_id`'s note in `space`'s jar, `new` like the person's, unless an open
+    /// idea there (new, peeking or ready) already has the same text (any case), or the bot already
+    /// left `per_day` ideas since `since` (the start of the UTC day). One write transaction, so two
+    /// turns at once can't both slip under the limit.
+    pub async fn drop_bot_idea(&self, space: &SpaceId, kwant_id: &str, text: &str, since: DateTime<Utc>, per_day: i64) -> Result<BotDrop, DbError> {
+        let mut tx = self.begin_write().await?;
+        let open: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ideas WHERE space_id = ? AND status IN ('new', 'peeking', 'ready') AND text = ? COLLATE NOCASE",
+        )
+        .bind(space.as_str())
+        .bind(text)
+        .fetch_one(&mut *tx)
+        .await?;
+        if open > 0 {
+            tx.rollback().await?;
+            return Ok(BotDrop::AlreadyOpen);
+        }
+        let today: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ideas WHERE from_kwant_id = ? AND created_at >= ?")
+            .bind(kwant_id)
+            .bind(since)
+            .fetch_one(&mut *tx)
+            .await?;
+        if today >= per_day {
+            tx.rollback().await?;
+            return Ok(BotDrop::DailyLimit);
+        }
+        let now = Utc::now();
+        let idea = sqlx::query_as::<_, Idea>(
+            "INSERT INTO ideas (id, space_id, text, status, created_at, updated_at, from_kwant_id) VALUES (?, ?, ?, 'new', ?, ?, ?) RETURNING *",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(space.as_str())
+        .bind(text)
+        .bind(now)
+        .bind(now)
+        .bind(kwant_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(BotDrop::Added(Box::new(idea)))
     }
 
     pub async fn get_idea(&self, id: &str) -> Result<Option<Idea>, DbError> {

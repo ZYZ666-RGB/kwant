@@ -43,14 +43,13 @@ const click = async (b) => {
 };
 // A controlled React input: set the DOM value past React's tracker, then fire `input`.
 const type = async (input, text) => {
-  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, text);
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, text);
   input.dispatchEvent(new window.Event('input', { bubbles: true }));
   await settle();
 };
-// Enter in the field: the browser submits its form.
+// Enter in the box: phone-day-minors' textarea sends its form itself (Shift+Enter adds a line).
 const enter = async (input) => {
   input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  input.form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
   await settle();
 };
 
@@ -88,7 +87,7 @@ for (const wide of [true, false]) {
   test(`29q (${where}): an Inbox Deny with words sends them as reason`, async () => {
     const row = await mountInbox(wide);
     await click(row.querySelector('[data-approval-say-why]'));
-    const input = row.querySelector('[data-approval-why] input');
+    const input = row.querySelector('[data-approval-why] [data-approval-why-text]');
     assert.ok(input, 'Say why opens the field in the Inbox card');
     await type(input, '  Use the staging list  ');
     await enter(input);
@@ -129,7 +128,7 @@ test('29q: in the Inbox list the Say why field stacks at every width; the chat c
   const form = row.querySelector('[data-approval-why]');
   const has = (el, c) => el.className.split(/\s+/).includes(c);
   assert.equal(has(form, 'sm:flex-row'), false, 'Inbox: no side-by-side field and button');
-  assert.equal(has(form.querySelector('input'), 'sm:flex-1'), false);
+  assert.equal(has(form.querySelector('[data-approval-why-text]'), 'sm:flex-1'), false);
   assert.equal(has(form.querySelector('[data-approval-deny-why]'), 'sm:w-auto'), false, 'Inbox: the button stays full width');
   // The chat card (no stackWhy) is unchanged.
   const { ModernApprovalCard } = m;
@@ -141,7 +140,7 @@ test('29q: in the Inbox list the Say why field stacks at every width; the chat c
   await click(el.querySelector('[data-approval-say-why]'));
   const f2 = el.querySelector('[data-approval-why]');
   assert.ok(has(f2, 'sm:flex-row'));
-  assert.ok(has(f2.querySelector('input'), 'sm:flex-1'));
+  assert.ok(has(f2.querySelector('[data-approval-why-text]'), 'sm:flex-1'));
   assert.ok(has(f2.querySelector('[data-approval-deny-why]'), 'sm:w-auto'));
   r2.unmount();
 });

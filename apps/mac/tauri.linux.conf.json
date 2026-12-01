@@ -6,7 +6,7 @@
     "linux": {
       "deb": {
         "depends": ["python3", "python3-venv", "xdg-utils"],
-        "recommends": ["zenity"],
+        "recommends": ["zenity", "ffmpeg"],
         "section": "devel",
         "files": {
           "/usr/share/metainfo/si.kwant.kwant.appdata.xml": "linux/si.kwant.kwant.appdata.xml"

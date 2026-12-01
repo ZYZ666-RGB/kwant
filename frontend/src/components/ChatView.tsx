@@ -26,6 +26,7 @@ import { moodNoticed } from '../kwantMood';
 import { perkBot } from '../avatarLife';
 import { newestReplyIds } from '../avatarFaces';
 import { NewTag } from './NewTag';
+import { ComposerPlusMenu } from './ComposerPlusMenu';
 import { PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
 import { useMedia } from '../useMedia';
 import { answersChip, composerStacked, fitPlaceholder, hintLearned, hintLineShows, keyboardMode, markHintLearned, measureText16, phonePlaceholder, suggestedShows } from '../composer';
@@ -35,6 +36,7 @@ import { placeSettled } from '../settledPlace';
 import { deskGuestOf, deskHandoff, deskSentTo } from '../deskThread';
 import { DeskHandoffChip, DeskReplyComposer, DeskSentRow, useDeskThread } from './DeskReplyComposer';
 import { MentionPopover, MentionItem } from './MentionPopover';
+import { mentionHandle } from '../mentionHandle';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { StreamMarkdown } from './StreamMarkdown';
 import { ToolCallsList } from './ToolCallsList';
@@ -45,7 +47,7 @@ import { PinnedInstructions, PinnedItem } from './Instructions';
 import { DelegationMeta, parseDelegationMeta } from '../threads';
 import { QuestionMeta, foldedAnswerIds, parseMetaObject, parseQuestionMeta } from '../questions';
 import { fromTelegram, sentToTelegram } from '../telegram';
-import { AllowedFromTelegram, AllowedInApp, ViaTelegram } from './TelegramMarks';
+import { AllowedFromTelegram, AllowedInApp, DeniedInApp, ViaTelegram } from './TelegramMarks';
 import { RefusedCustomerCall } from './RefusedCustomerCall';
 import { HumanStep, HumanStepMeta, parseHumanStepMeta } from '../humanSteps';
 import { LiveActivity, foldLiveSteps, hasThinkingText, parseActivityMeta } from '../activity';
@@ -81,7 +83,8 @@ import type { Attachment } from '../attachments';
 import type { PointSink } from './PointLayer';
 import { DropRecipient, FOLDER_NOTE, dragHasFiles, dropAnnouncement, dropCard, leaveMs, modalOpen, previewDrag, splitDrop, windowDragWatch } from '../dragPreview';
 import { DropBot, DropLayer, DropPhase } from './DropLayer';
-import { EarlierCopies, FileTiles, PointChip, UploadChip } from './Attachments';
+import { EarlierCopies, FileTiles, KeepFilesChip, PointChip, UploadChip } from './Attachments';
+import { KeepTarget, saysCantSeeFile } from '../keepFile';
 import { arrangeSharedFiles, botDisplayName, botOf, madeWithCaption, shareInfo } from '../sharedFiles';
 import { parseToolNoteMeta } from '../toolNotes';
 import { ToolFailureLine } from './ToolFailureLine';
@@ -90,11 +93,12 @@ import { ToolNoteLine } from './ToolNoteLine';
 import { ranOnLabel } from '../engines';
 import { replyCostWords, replyTokens } from '../modelUsage';
 import { parseRoutingMeta, ranOnAccount } from '../spaces';
-import { SetupNeededCard, parseSetupMeta } from './SetupNeededCard';
+import { SetupNeededCard, newestSetupId, parseSetupMeta } from './SetupNeededCard';
 import { ConnectionSuggestionMeta, parseConnectionMeta } from '../connectionSuggestions';
 import { routeLineWhy, routeRole, routeWhyText } from '../routeReason';
 import { useInbox } from '../inboxStore';
-import { doneItemsOf, doneOf } from '../replyDone';
+import { doneItemsOf, doneOf, onlyNoteSteps } from '../replyDone';
+import { parseToolCalls } from '../mcp';
 import { APPROVE_TEXT, approveRowId, changePlaceholder, refocusAfterApprove } from '../approvalAsk';
 import { DoneCheckLine } from './DoneMarker';
 import { ApproveRow } from './ApproveRow';
@@ -120,7 +124,7 @@ import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
 import { approvalScrollAction, fullyVisible, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, nextFollowing, scrollIntent } from '../approvalVisibility';
-import { approvalPillShows, stripStepsAside } from '../askHere';
+import { approvalPillShows, isBlockedOnPerson, replyPlaceholder, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
 import { SmartActionsSlot } from './results/SmartActions';
@@ -257,6 +261,10 @@ const REPLY_PLAIN = 'kw-reply-plain text-sm leading-relaxed text-zinc-200 w-full
 const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-zinc-700';
 
 export interface ChatViewProps {
+  /** kg1: given, the paperclip becomes "+" (Attach files, New pocket app) and this opens the gallery sheet. */
+  onNewPocketApp?: () => void;
+  /** Pocket kits this kwant can make, for the menu's teaser line. */
+  pocketTeaser?: string;
   /** H3: a line under the person's held message ("Waiting for Juno: …", Try again), by message id. */
   heldNotes?: Record<string, React.ReactNode>;
   /**
@@ -284,7 +292,7 @@ export interface ChatViewProps {
   /** 0.8.0 B3: this bot's pre-push cards (Dev mode), shown above its approvals. */
   prepush?: React.ReactNode;
   /** Approvals answered in Telegram (G4), kept as a resolved row; `refused` marks a customer's call nobody allowed (22d). */
-  settledApprovals?: (PendingApproval & { refused?: true; via?: 'app' })[];
+  settledApprovals?: (PendingApproval & { refused?: true; via?: 'app'; denied?: { reason: string | null } })[];
   isStreaming: boolean;
   streamingSpeakerName?: string;
   /** `attachments` are files already uploaded from the composer. */
@@ -366,6 +374,12 @@ export interface ChatViewProps {
   onContinueFrom?: (msg: ChatMessage) => Promise<string | void>;
   /** The open thread's kind ('chat' or 'delegation'); absent in the bot's main chat. */
   threadKind?: string | null;
+  /**
+   * failed-handoff-retry: in a hand-off's thread, the failed hand-off's board task; Retry reruns it, so the result goes
+   * back to the chat that asked. Null when this thread has no failed hand-off with a task: its notices then offer no
+   * Retry, since sending the message again here would rerun the helper without ever reaching the lead.
+   */
+  handOffTaskId?: string | null;
   /** The open thread's `created_by` and title: "pocket-guest" is a front desk guest's thread (its composer replies to the guest). */
   threadCreatedBy?: string | null;
   threadTitle?: string | null;
@@ -632,6 +646,8 @@ const MessageRows = React.memo(
 );
 
 export const ChatView: React.FC<ChatViewProps> = ({
+  onNewPocketApp,
+  pocketTeaser,
   heldNotes,
   dropOff = false,
   title,
@@ -703,6 +719,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   stripHasApproval = false,
   onContinueFrom,
   threadKind,
+  handOffTaskId = null,
   threadCreatedBy,
   threadTitle,
   continuedFrom,
@@ -846,7 +863,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // 31x: a paused budget is a lasting state (its banner replaces the tag until it clears), not a passing overlay,
   // so like streaming it makes no room; the room comes back when the budget clears and "mention" is still new.
   const budgetPaused = chatBudget?.state === 'paused';
-  // 31q: desktop's "New" on "@" sits 6 px above the field (#478). With nothing else above the field it poked
+  // 31q: "New" on "@" sits above the field (desktop 6 px, #478; phone 4 px, bot-remembers-minors c). With nothing else above the field it poked
   // past the composer's top edge into the chat and covered whatever scrolled under it. While it shows, the
   // composer grows by exactly that overhang (+4 px clear of the hairline), so the tag never sits on a message;
   // when it goes, so does the room. The chat's own follow-the-bottom pin handles the list getting shorter.
@@ -859,14 +876,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
       newTagRoomRef.current = v;
       setNewTagRoom(v);
     };
-    if (!wrap || phone || isStreaming || budgetPaused || !mentionNew) return set(0);
+    // Round 2 (Mira): on a phone with the tools stacked under the text, "New" hides and its room goes with it.
+    if (!wrap || isStreaming || budgetPaused || !mentionNew || (phone && stacked)) return set(0);
     const measure = () => {
       const tag = wrap.querySelector<HTMLElement>('[data-new-tag="mention"]');
       if (!tag) return set(0);
+      const form = wrap.querySelector<HTMLElement>('[data-composer-form]');
+      // bot-remembers-minors c (phone): "New" stays on the "@" button's column but sits above the field, 4 px
+      // clear of its edge, as on desktop (31q). How far "@" is below the field's top changes with the layout
+      // (one row, or stacked under the text while typing), so it is measured, never assumed.
+      if (phone && form) {
+        const at = tag.closest('button');
+        if (at) form.style.setProperty('--kw-at-lift', `${Math.round(at.getBoundingClientRect().top - form.getBoundingClientRect().top)}px`);
+      }
       const r = tag.getBoundingClientRect();
       // Hidden for a moment (picker, dictation, drop layer): keep the room, so the chat doesn't jump.
       if (r.height === 0) return;
-      const edge = wrap.getBoundingClientRect().top + wrap.clientTop + NEW_TAG_CLEAR;
+      // bot-remembers-minors c: clear of the composer's top hairline, and of any box above the field inside the
+      // composer (the Needs-you card, the working line): the room sits right above the field, so it parts them.
+      let top = wrap.getBoundingClientRect().top + wrap.clientTop;
+      for (const el of wrap.querySelectorAll<HTMLElement>(':scope > *, :scope > [data-needs-you-slot] > *')) {
+        if (el === form || !form || el.hasAttribute('data-new-tag-room') || !(el.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+        const b = el.getBoundingClientRect();
+        if (b.height > 0) top = Math.max(top, b.bottom);
+      }
+      const edge = top + NEW_TAG_CLEAR;
       const over = edge - r.top;
       const next = Math.max(0, Math.ceil(newTagRoomRef.current + over));
       if (Math.abs(next - newTagRoomRef.current) >= 1) set(next);
@@ -875,8 +909,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(measure);
     ro.observe(wrap);
+    const form = wrap.querySelector('[data-composer-form]');
+    if (form) ro.observe(form);
     return () => ro.disconnect();
-  }, [phone, isStreaming, budgetPaused, mentionNew]);
+  }, [phone, isStreaming, budgetPaused, mentionNew, stacked]);
   const rootRef = useRef<HTMLDivElement>(null);
   // Chips that came with the drop that just landed, by key, with their place in it (for the stagger).
   const [freshChips, setFreshChips] = useState<Record<string, number>>({});
@@ -933,6 +969,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const deskGuest = useMemo(() => deskGuestOf(threadCreatedBy, messages, threadTitle), [threadCreatedBy, messages, threadTitle]);
   const desk = useDeskThread(deskGuest, messages.length);
   const deskBot = (home?.kind === 'bot' ? home.bot?.name : undefined) ?? title;
+  // keep-file-for-bot: a chat file the person keeps goes to this space's documents; the label names this
+  // chat's bot (a bot chat or its thread), or "your bots" in a channel or team chat.
+  const keepBot = home?.kind === 'bot' ? home.bot?.name ?? null : null;
+  const keepTarget = useMemo<KeepTarget | undefined>(() => (spaceId ? { space: spaceId, bot: keepBot } : undefined), [spaceId, keepBot]);
   const knownBots = useMemo(() => {
     const all: Array<{ id: string; name: string }> = [...activeKwants, ...(teamMembers ?? [])];
     if (home?.kind === 'bot' && home.bot) all.push({ id: home.bot.id, name: home.bot.name });
@@ -1005,6 +1045,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       type: 'kwant' as const,
       id: k.id,
       name: k.name,
+      handle: mentionHandle(k.name),
       title: k.title,
       goodAt: goodAt(k),
       avatar_sprite: k.avatar_sprite,
@@ -1049,6 +1090,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         const q = mentionQuery.toLowerCase();
         return (
           item.name.toLowerCase().includes(q) ||
+          (item.handle?.toLowerCase().includes(q) ?? false) ||
           (item.title && item.title.toLowerCase().includes(q)) ||
           (item.goodAt?.some((g) => g.toLowerCase().includes(q)) ?? false)
         );
@@ -1077,7 +1119,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const textAfter = inputVal.slice(cursorPos);
     markNewSeen('mention');
     chipClose.current = 'pick';
-    const mentionText = `@${item.name} `;
+    const mentionText = `@${item.handle ?? item.name} `;
     const newVal = `${textBefore}${mentionText}${textAfter}`;
     setInputVal(newVal);
     setMentionQuery(null);
@@ -1837,7 +1879,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         continue;
       }
       const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      added.push({ key, name: file.name || 'pasted file', size: file.size, mime: file.type || undefined, progress: 0, state: 'uploading' });
+      added.push({ key, name: file.name || 'pasted file', size: file.size, mime: file.type || undefined, file, progress: 0, state: 'uploading' });
       startUpload(key, file);
     }
     setUploadNote(notes.length ? notes.join(' ') : null);
@@ -2066,6 +2108,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     stickRef.current = true;
     if ((await onSendMessage(target.text, target.attachments)) === false) throw new Error('not sent');
   };
+  // failed-handoff-retry: a hand-off's thread retries the hand-off itself (or offers no Retry), never a resend.
+  const handOffThread = threadKind === 'delegation';
+  const retryFor = (id: string) => (handOffThread && !handOffTaskId ? null : retries.get(id));
+  const retryHere = handOffThread && handOffTaskId ? () => awayApi.retryTask(handOffTaskId) : retrySend;
 
   const switchNoteFor = useMemo(
     () => assignSwitchNotes(switchNotes ?? [], messages, (m) => botDisplayName(m.sender_id, knownBots)),
@@ -2160,6 +2206,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const trialCards = useMemo(() => trialCardsAfter(messages, endedTrials), [messages, endedTrials]);
   // Living avatars: only each bot's newest reply row shows its mood face; older rows keep the plain face (reading stays calm).
   const newestReplies = useMemo(() => newestReplyIds(messages), [messages]);
+  // Each failed turn adds a setup card; only the newest shows, older ones don't render.
+  const newestSetup = useMemo(() => newestSetupId(messages), [messages]);
 
   // The landed set is spent once the live row is gone and the rows have drawn: a later re-render, scroll-back or
   // remount never hops again (ModernAvatar's own effects run before this one).
@@ -2176,8 +2224,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           key={msg.id}
           messageId={msg.id}
           interruption={interruption}
-          retry={retries.get(msg.id)}
-          onRetry={retrySend}
+          retry={retryFor(msg.id)}
+          onRetry={retryHere}
+          handOff={handOffThread}
           flash={flashId === msg.id}
         />
       );
@@ -2189,8 +2238,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           messageId={msg.id}
           meta={isolation}
           text={msg.text}
-          retry={canRun === false ? null : retries.get(msg.id)}
-          onRetry={retrySend}
+          retry={canRun === false ? null : retryFor(msg.id)}
+          onRetry={retryHere}
           onOpenComputerSettings={onOpenComputerSettings}
           onOpenAccounts={onOpenAccounts}
           onChangeTeamFolder={onChangeTeamFolder}
@@ -2261,6 +2310,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return <React.Fragment key={msg.id}>{renderRouteChoice(msg, routeChoice, flashId === msg.id, asked?.text)}</React.Fragment>;
     }
     const setup = msg.meta && onOpenAccounts ? parseSetupMeta(msg.meta) : null;
+    if (setup && onOpenAccounts && msg.id !== newestSetup) return null;
     if (setup && onOpenAccounts)
       return (
         <div key={msg.id} data-message-id={msg.id} className="kw-row-lazy w-full max-w-5xl">
@@ -2370,7 +2420,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const cost = isUser ? null : replyCostWords(msg.meta);
     const asksOk = msg.id === approveId;
     // A reply that asks (the Approve row, or the thumbs as yes/no) is never marked done.
-    const done = isUser ? null : doneOf(msg, doneItems, { asks: asksOk || (msg.id === questionId && !answered.has(msg.id)) });
+    const done = isUser
+      ? null
+      : doneOf(msg, doneItems, {
+          asks: asksOk || (msg.id === questionId && !answered.has(msg.id)),
+          notesOnly: onlyNoteSteps(savedActivity?.steps, savedActivity ? null : msg.tool_calls ? parseToolCalls(msg.tool_calls) : null),
+        });
     // Any auto-routed channel, not only #general: the server attaches `routing` wherever it picked the bot.
     const routed = isUser ? null : parseRoutingMeta(msg.meta);
     // A stream's saved copy, once the live row is gone: its avatar hops (after a routed reply's 200 ms hand-off).
@@ -2585,7 +2640,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
           )}
           {!isUser && !underReply && <ReplyCheckLine outcome={outcome} onDetails={() => askDetails(msg.id)} />}
-          {files.length > 0 && <FileTiles files={files} align={onYourSide ? 'end' : 'start'} sharedBy={filesOnly && !isUser ? displayName : undefined} at={msg.created_at ?? null} />}
+          {!isUser && !underReply && keepTarget && saysCantSeeFile(text) && (
+            // keep-file-for-bot: the reply says it can't see a file in this chat; Space docs is where every chat can.
+            <KeepFilesChip bot={displayName || keepTarget.bot} />
+          )}
+          {files.length > 0 && <FileTiles files={files} align={onYourSide ? 'end' : 'start'} sharedBy={filesOnly && !isUser ? displayName : undefined} at={msg.created_at ?? null} keep={keepTarget} />}
           {isUser && heldNotes?.[msg.id]}
           {filesOnly && !isUser && files.length > 0 && shareInfo(msg.meta).auto && (
             // P4: kwnt posted the turn's last screenshot because the reply claimed a picture and none was shared.
@@ -2695,6 +2754,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const renderSettled = (approval: (typeof settledApprovals)[number]) =>
     approval.refused ? (
       <RefusedCustomerCall key={approval.id} approval={approval} />
+    ) : approval.denied ? (
+      <DeniedInApp key={approval.id} lead={approvalLead(approval)} reason={approval.denied.reason} />
     ) : approval.via === 'app' ? (
       <AllowedInApp key={approval.id} lead={approvalLead(approval)} />
     ) : (
@@ -2751,12 +2812,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     renderConnectionSuggestion, renderWatchReport, renderBotAction, renderHire, renderRouteChoice, onSendMessage,
     onOpenComputerSettings, onOpenAccounts, onChangeTeamFolder, onEditBot, onOpenConnections, onOpenToolNote,
     onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
-    onContinueFrom, onVmOpenByPerson, onToggleVmPane,
+    onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId,
     // ChatView's own
     listed, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
     questionOf, approving, phone, replyTo, copiedId, continueError, continuing, newestId, vmOpen,
-    deskGuest, deskBot, desk.lines,
+    deskGuest, deskBot, desk.lines, newestSetup,
   ];
   const drawRows = () => (
     <>
@@ -2802,13 +2863,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     text: inputVal,
     botName: home?.bot?.name ?? title,
     teamName,
-    names: activeKwants.map((k) => k.name).concat(activeTeams.map((t) => t.name)),
+    names: activeKwants.map((k) => mentionHandle(k.name)).concat(activeTeams.map((t) => t.name)),
   });
 
   // ---------- 0.8.0 drop files into the chat (design.md §2–§6) ----------
   // Who gets the files: the same answer as the "Answers:" hint, so the two never disagree.
   const mentioned = target.kind === 'mention' ? target.label.replace(/^@/, '') : '';
-  const mentionedBot = mentioned ? activeKwants.find((k) => k.name.toLowerCase() === mentioned.toLowerCase()) : undefined;
+  const mentionedBot = mentioned ? activeKwants.find((k) => mentionHandle(k.name).toLowerCase() === mentioned.toLowerCase()) : undefined;
   const asDropBot = (k: { id: string; name: string; avatar_sprite?: string }): DropBot => ({ id: k.id, name: k.name, avatar: k.avatar_sprite });
   const roomBots: DropBot[] = (teamMembers?.length ? teamMembers : activeKwants).map(asDropBot);
   // A team @mention shows that team's bots, like a room (#478 M4); never a made-up face for the team.
@@ -2950,6 +3011,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
   const layerPhase: DropPhase | null = livePhase ?? exiting;
   const composerLit = livePhase === 'over';
+  const toolDesk = 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.08] focus-visible:outline-sky-400';
   const toolPhone = 'w-11 h-11 text-[#a39dcc] hover:text-zinc-100 hover:bg-white/[0.06] active:bg-white/[0.06] focus-visible:outline-[#b8adff]';
   // Phone hint row (spec A2): no "@ mention · attach files" on touch, and "Answers:" only where it isn't
   // obvious (channels and team chats, or a direct chat with an @mention typed).
@@ -2959,6 +3021,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const lead = target.kind === 'team' && teamLeadId ? teamMembers?.find((m) => m.id === teamLeadId) ?? null : null;
   const chip = answersChip({ who: target.kind === 'laya' ? target.label : target.label.replace(/^@/, ''), lead: lead?.name });
   const measure16 = (t: string) => measureText16(t, textareaRef.current ? getComputedStyle(textareaRef.current).fontFamily : '');
+  // bot-remembers-minors d: a bot here blocked on the person's answer ("Blocked: your opening hours") asks for it.
+  const blockedOn = React.isValidElement<NeedsYouStripProps>(needsYouStrip) ? needsYouStrip.props.asks?.find(isBlockedOnPerson)?.kwant_name ?? null : null;
   const placeholder = dict.phase === 'recording' && !inputVal
     ? 'Speak now…'
     : changeFor && replyTo
@@ -2967,6 +3031,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     ? phone
       ? fitPlaceholder(answerPlaceholder(awaitingBot?.name || streamingSpeakerName || title), 'Your answer…', fieldWidth, measure16)
       : answerPlaceholder(awaitingBot?.name || streamingSpeakerName || title)
+    : blockedOn
+    ? phone
+      ? fitPlaceholder(replyPlaceholder(blockedOn), 'Your answer…', fieldWidth, measure16)
+      : replyPlaceholder(blockedOn)
     : // composer-diet d: "Message {title}" when it fits the field, else "Message", on desktop as on the phone. No
       // " in {space}": the sidebar and the header already say where you are.
       phonePlaceholder(title, fieldWidth, measure16);
@@ -3031,7 +3099,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // Closed by typing: keep a typed name ("@Quant "), else drop only the chip's "@" and keep every word.
     const rest = inputVal.slice(undo.after.length);
     const word = rest.match(/^[a-zA-Z0-9_-]*/)?.[0].toLowerCase() ?? '';
-    if (word && mentionItems.some((i) => i.name.toLowerCase() === word)) return;
+    if (word && mentionItems.some((i) => (i.handle ?? i.name).toLowerCase() === word)) return;
     const next = undo.after.slice(0, -1) + rest;
     setInputVal(next);
     afterRender(() => textareaRef.current?.setSelectionRange(next.length, next.length));
@@ -3501,7 +3569,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         ref={composerWrapRef}
         className={`px-3 ${phone ? 'pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]' : 'pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]'} sm:p-4 border-t border-hairline bg-surface-side/60`}
       >
-        {newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room={newTagRoom} style={{ height: newTagRoom }} />}
         {/* composer-diet a: the Ask row is gone; the Answers chip under the field opens the member list. */}
 
         {/* On a phone the strip's "Answer ↑" stands in for this pill while the bot waits on the card. */}
@@ -3560,6 +3627,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           />
         ) : (
         <>
+        {newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room={newTagRoom} style={{ height: newTagRoom }} />}
         <form
           onSubmit={handleSubmit}
           aria-label={`Message ${title}`}
@@ -3713,16 +3781,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {/* Phone, in use: the tools get their own 44 px row under the text. Elsewhere this wrapper is
               display: contents, so the buttons sit beside the field as before. */}
           <div data-composer-tools className={stacked ? 'basis-full flex items-center h-11' : 'contents'}>
+          {onNewPocketApp ? (
+            <ComposerPlusMenu
+              phone={phone}
+              toolClass={phone ? toolPhone : toolDesk}
+              attachDisabled={uploadSlotsLeft(uploads) === 0}
+              attachTitle={uploadSlotsLeft(uploads) === 0 ? `Up to ${MAX_ATTACHMENTS} files per message` : ATTACH_TITLE}
+              onAttach={() => fileInputRef.current?.click()}
+              onNewPocketApp={onNewPocketApp}
+              teaser={pocketTeaser ?? 'Quiz, Secret Santa and more'}
+            />
+          ) : (
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={uploadSlotsLeft(uploads) === 0}
             title={uploadSlotsLeft(uploads) === 0 ? `Up to ${MAX_ATTACHMENTS} files per message` : ATTACH_TITLE}
             aria-label="Attach files"
-            className={`${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2`}
+            className={`${phone ? toolPhone : toolDesk} rounded-xl flex items-center justify-center flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2`}
           >
             <Paperclip size={phone ? 18 : 17} aria-hidden="true" />
           </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -3734,11 +3814,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className={`relative ${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-white/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 transition-colors focus-visible:outline focus-visible:outline-2`}
           >
             <AtSign size={phone ? 18 : 17} aria-hidden="true" />
-            {/* Phone (spec A5): "New" anchors to the @ button's own box, never on the field's border or an Ask chip.
-                15e: it sits centred above the 18 px glyph with 2 px clear (its bottom edge 9 + 2 px above the
-                button's middle), so it never covers the "@". Same hide rules as desktop's tag below. */}
+            {/* Phone (spec A5): "New" anchors to the @ button's column, centred over the "@", never on an Ask chip.
+                bot-remembers-minors c: it sits above the field, 4 px clear of its edge (31q, as on desktop), never
+                on the border or over the glyph; --kw-at-lift is how far this button's top is below the field's
+                top (measured; 9 px when on one row). Same hide rules as desktop's tag below. */}
             {phone && !isStreaming && (
-              <NewTag id="mention" className={`absolute left-1/2 -translate-x-1/2 bottom-[calc(50%+11px)] ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`} />
+              <NewTag id="mention" className={`absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+var(--kw-at-lift,9px)+4px)] ${stacked ? 'hidden' : ''} ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`} />
             )}
           </button>
           {stacked && <span className="flex-1" aria-hidden="true" />}

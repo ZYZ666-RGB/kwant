@@ -3,7 +3,9 @@
 //! `db::team_templates`, the routes in `server::teams`.
 
 pub mod discover;
+pub mod methods;
 pub mod names;
+pub mod packs;
 pub mod need;
 pub mod presets;
 pub mod templates;

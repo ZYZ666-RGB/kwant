@@ -9,10 +9,11 @@
 
 use super::super::kits::{spec_date, KitCtx, KitError, Viewer};
 use super::super::words;
-use super::spec::MAX_PER_GUEST;
+use super::spec::{MAX_PER_GUEST, MAX_POCKET_ROWS, MAX_VIEW_BYTES, MAX_VIEW_ROWS, ROWS_FULL};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ring::rand::SecureRandom;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 
 /// The owner of a row the host put.
 pub const HOST_OWNER: &str = "host";
@@ -61,7 +62,7 @@ pub fn locked(state: &Value, name: &str) -> bool {
     state["locked"][name].as_bool().unwrap_or(false)
 }
 
-/// Revealed: the `revealed` flag is set (L4's `reveal`, or `tick` once `reveal_at` passed), or
+/// Revealed: the `revealed` flag is set (the host's `reveal`, or `tick` once `reveal_at` passed), or
 /// `reveal_at` has passed already (a poll may come before the next tick).
 pub fn revealed(spec: &Value, state: &Value, now: DateTime<Utc>) -> bool {
     state["revealed"].as_bool().unwrap_or(false) || spec.get("reveal_at").and_then(spec_date).is_some_and(|t| t <= now)
@@ -116,7 +117,7 @@ pub fn view(spec: &Value, state: &Value, viewer: &Viewer, now: DateTime<Utc>) ->
     };
     let mut out = Map::new();
     for c in all(spec) {
-        let lock = locked(state, c.name);
+        let lock = super::actions::coll_locked(state, c.name, now) || super::actions::vote_closes(spec, state, c.name, now);
         let v = match part(&c, state, viewer, revealed) {
             Part::Rows { rows, count } => {
                 let rows: Vec<Value> = rows
@@ -143,7 +144,108 @@ pub fn counts(spec: &Value, state: &Value, keep: impl Fn(&Coll) -> bool) -> Valu
     Value::Object(out)
 }
 
-fn new_row_id() -> String {
+/// Rows in the pocket, all collections together (L6: at most [`MAX_POCKET_ROWS`]).
+pub fn total_rows(state: &Value) -> usize {
+    state["rows"].as_object().map_or(0, |m| m.values().filter_map(Value::as_array).map(Vec::len).sum())
+}
+
+/// The bytes `serde_json` writes for `v`, counted without keeping them.
+pub fn json_len(v: &Value) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut c = Count(0);
+    serde_json::to_writer(&mut c, v).map_or(usize::MAX, |_| c.0)
+}
+
+/// L6 (plan section 5): bounds one viewer's whole view (`view["collections"]` is
+/// [`view`]'s output). A list longer than [`MAX_VIEW_ROWS`] keeps its newest rows; then, while the
+/// view is over [`MAX_VIEW_BYTES`], rows go oldest first across lists. Kept rows stay in their
+/// order, and every `count` stays the true number, so the page can say how many there are.
+/// "Newest" is the row's `at` in the state, then its place in the list.
+pub fn bound(view: &mut Value, state: &Value) {
+    // (at, place) of each row id, per collection
+    let age = |coll: &str| -> HashMap<String, (String, usize)> {
+        rows(state, coll).iter().enumerate().filter_map(|(i, r)| Some((r["id"].as_str()?.to_string(), (r["at"].as_str().unwrap_or("").to_string(), i)))).collect()
+    };
+    let key = |ages: &HashMap<String, (String, usize)>, row: &Value| ages.get(row["id"].as_str().unwrap_or("")).cloned().unwrap_or_default();
+    let mut ages: HashMap<String, HashMap<String, (String, usize)>> = HashMap::new();
+    let Some(colls) = view.get_mut("collections").and_then(Value::as_object_mut) else { return };
+    for (name, part) in colls.iter_mut() {
+        let Some(list) = part.get_mut("rows").and_then(Value::as_array_mut) else { continue };
+        if list.len() <= MAX_VIEW_ROWS {
+            continue;
+        }
+        let a = ages.entry(name.clone()).or_insert_with(|| age(name));
+        let mut order: Vec<usize> = (0..list.len()).collect();
+        order.sort_by_key(|&i| key(a, &list[i]));
+        let mut drop = vec![false; list.len()];
+        for &i in &order[..list.len() - MAX_VIEW_ROWS] {
+            drop[i] = true;
+        }
+        let mut i = 0;
+        list.retain(|_| {
+            i += 1;
+            !drop[i - 1]
+        });
+    }
+    let mut size = json_len(view);
+    if size <= MAX_VIEW_BYTES {
+        return;
+    }
+    let Some(colls) = view.get_mut("collections").and_then(Value::as_object_mut) else { return };
+    // Every row left, oldest first: (age, collection, index, bytes it takes with its comma)
+    let mut all: Vec<((String, usize), String, usize, usize)> = Vec::new();
+    for (name, part) in colls.iter() {
+        let Some(list) = part.get("rows").and_then(Value::as_array) else { continue };
+        let a = ages.entry(name.clone()).or_insert_with(|| age(name));
+        all.extend(list.iter().enumerate().map(|(i, r)| (key(a, r), name.clone(), i, json_len(r) + 1)));
+    }
+    all.sort();
+    let mut gone: HashMap<String, Vec<bool>> = HashMap::new();
+    for (_, name, i, bytes) in all {
+        if size <= MAX_VIEW_BYTES {
+            break;
+        }
+        let n = colls[&name]["rows"].as_array().map_or(0, Vec::len);
+        gone.entry(name).or_insert_with(|| vec![false; n])[i] = true;
+        size = size.saturating_sub(bytes);
+    }
+    for (name, marks) in gone {
+        if let Some(list) = colls.get_mut(&name).and_then(|p| p.get_mut("rows")).and_then(Value::as_array_mut) {
+            let mut i = 0;
+            list.retain(|_| {
+                i += 1;
+                !marks[i - 1]
+            });
+        }
+    }
+    // The comma estimate can leave a byte or two over: drop one more oldest row until it fits
+    while json_len(view) > MAX_VIEW_BYTES {
+        let Some(colls) = view.get_mut("collections").and_then(Value::as_object_mut) else { return };
+        let oldest = colls
+            .iter()
+            .filter_map(|(name, p)| {
+                let list = p.get("rows")?.as_array()?;
+                let a = ages.get(name)?;
+                list.iter().enumerate().map(|(i, r)| (key(a, r), name.clone(), i)).min()
+            })
+            .min();
+        let Some((_, name, i)) = oldest else { return };
+        if let Some(list) = colls.get_mut(&name).and_then(|p| p.get_mut("rows")).and_then(Value::as_array_mut) {
+            list.remove(i);
+        }
+    }
+}
+
+pub fn new_row_id() -> String {
     let mut b = [0u8; 8];
     ring::rand::SystemRandom::new().fill(&mut b).expect("the OS random generator works");
     format!("r_{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>())
@@ -171,6 +273,13 @@ pub fn put(ctx: &KitCtx, state: &mut Value, actor: &Viewer, body: &Value) -> Res
         ("guest_one" | "guest_many" | "host", _) => {}
         _ => return Err(KitError::NotNow(format!("Nobody can put into {:?}.", c.name))),
     }
+    // L4: `lock` (or a timer that ran out) closes a collection to guests; the host may still put
+    if matches!(actor, Viewer::Guest(_)) && super::actions::coll_locked(state, c.name, ctx.now) {
+        return Err(KitError::NotNow(format!("{:?} is closed right now.", c.name)));
+    }
+    if matches!(actor, Viewer::Guest(_)) && super::actions::vote_closes(ctx.spec, state, c.name, ctx.now) {
+        return Err(KitError::NotNow(super::actions::VOTE_CLOSED.into()));
+    }
     let values = check_values(ctx, state, &c, actor, body.get("values"))?;
     let at = ctx.now.to_rfc3339_opts(SecondsFormat::Secs, true);
     if !state["rows"].is_object() {
@@ -179,6 +288,7 @@ pub fn put(ctx: &KitCtx, state: &mut Value, actor: &Viewer, body: &Value) -> Res
     if !state["rows"][c.name].is_array() {
         state["rows"][c.name] = json!([]);
     }
+    let full = total_rows(state) >= MAX_POCKET_ROWS;
     let list = state["rows"][c.name].as_array_mut().expect("just made a list");
     if c.write == "guest_one" {
         if let Some(row) = list.iter_mut().find(|r| owner(r) == who) {
@@ -192,6 +302,10 @@ pub fn put(ctx: &KitCtx, state: &mut Value, actor: &Viewer, body: &Value) -> Res
             return Err(KitError::NotNow(format!("You can add at most {} to {:?}. Take one back first.", c.max_per_guest, c.name)));
         }
     }
+    // L6: a new row past the pocket's 3,000 (an overwrite above still works)
+    if full {
+        return Err(KitError::NotNow(ROWS_FULL.into()));
+    }
     list.push(json!({ "id": new_row_id(), "owner": who, "values": values, "at": at }));
     Ok(())
 }
@@ -204,6 +318,12 @@ pub fn take_back(ctx: &KitCtx, state: &mut Value, actor: &Viewer, body: &Value) 
         return Err(KitError::BadInput("Only a guest takes back their own rows.".into()));
     };
     let id = body.get("id").and_then(Value::as_str).ok_or_else(|| KitError::BadInput("Say which row (id).".into()))?;
+    if super::actions::coll_locked(state, c.name, ctx.now) {
+        return Err(KitError::NotNow(format!("{:?} is closed right now.", c.name)));
+    }
+    if super::actions::vote_closes(ctx.spec, state, c.name, ctx.now) {
+        return Err(KitError::NotNow(super::actions::VOTE_CLOSED.into()));
+    }
     let list = state["rows"][c.name].as_array_mut();
     let at = list.as_ref().and_then(|l| l.iter().position(|r| r["id"].as_str() == Some(id) && owner(r) == who));
     match (list, at) {

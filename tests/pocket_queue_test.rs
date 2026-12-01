@@ -389,6 +389,12 @@ async fn finished_tickets_lose_the_name_at_once_and_the_guest_at_the_sweep() {
     // The page still says what happened until the sweep
     assert_eq!(state_of(&d, &code, &guests[0].1).await.body["view"]["my_ticket"]["state"], "served");
     assert_eq!(state_of(&d, &code, &guests[2].1).await.body["view"]["my_ticket"]["state"], "left", "removed reads as left to the guest");
+    // Today's counts are read now, before any sweep: the sweeps below run on a clock minutes
+    // ahead, and near midnight that clock is already on the next day, which starts new counts
+    let hv = host_get(&d, &code, &host, "").await;
+    let summary = &hv["view"]["summary"];
+    assert_eq!((&summary["served_today"], &summary["left_today"], &summary["skipped_today"]), (&json!(1), &json!(2), &json!(1)), "left and removed both count as left: {hv}");
+    assert_eq!((&summary["served_total"], &summary["days"]), (&json!(1), &json!(1)), "{hv}");
     pocket::sweep(&d.env.state, Utc::now() + Duration::minutes(3)).await;
     let ids = player_ids(&d, &code).await;
     for (i, (id, key)) in guests.iter().enumerate().take(3) {
@@ -419,8 +425,12 @@ async fn finished_tickets_lose_the_name_at_once_and_the_guest_at_the_sweep() {
         assert!(!t.contains(n), "{t}");
     }
     let hv = host_get(&d, &code, &host, "").await;
-    assert_eq!(hv["view"]["summary"]["served_today"], 1, "{hv}");
-    assert_eq!(hv["view"]["summary"]["left_today"], 2, "left and removed");
+    let summary = &hv["view"]["summary"];
+    assert_eq!(summary["served_total"], 1, "{hv}");
+    // The sweeps keep today's counts; only a sweep that landed on another day starts new ones
+    // (then nobody has been served or left on that day yet)
+    let expected = if summary["days"] == 1 { (json!(1), json!(2)) } else { (json!(0), json!(0)) };
+    assert_eq!((summary["served_today"].clone(), summary["left_today"].clone()), expected, "{hv}");
 }
 
 #[tokio::test]

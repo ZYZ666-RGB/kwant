@@ -1,5 +1,5 @@
 {
-  "_about": "UI speed and size budget (perf-regressions part D; autonomy/ui-perf-budget/impl.md). Checked by perf/ui_budget.mjs in CI job ui-perf, blocking. Frame limits: median of the 3 CI runners' medians on main + 15%. Byte limits: the CI build of main + 5% (gzip level 9), and the guest page's first load never over 80 KB gz (pocket-apps). A metric with no limit fails; a metric too noisy to block is listed under dropped with its numbers.",
+  "_about": "UI speed and size budget (perf-regressions part D; autonomy/ui-perf-budget/impl.md). Checked by perf/ui_budget.mjs in CI job ui-perf, blocking. Frame limits: median of the 3 CI runners' medians on main + 15%. Byte limits: the CI build of main + 5% (gzip level 9), and the guest page's first load never over 80 KB gz (pocket-apps). App byte limits re-baselined Dec 1 2026 to main fd2e5ffb because the frozen Nov 21 base made +5% a cumulative cap; limits stay main + 5%. A metric with no limit fails; a metric too noisy to block is listed under dropped with its numbers.",
   "harness": {
     "args": [
       "--n",
@@ -45,21 +45,21 @@
   },
   "bytes": {
     "appInitialGz": {
-      "max": 1269123,
-      "main": 1208689
+      "max": 1329209,
+      "main": 1265914
     },
     "appAllGz": {
-      "max": 1334309,
-      "main": 1270771
+      "max": 1395431,
+      "main": 1328982
     },
     "guestInitialGz": {
       "max": 52197,
       "main": 49712
     },
     "guestAllGz": {
-      "max": 171020,
-      "main": 162877,
-      "why": "pa12 P2: made kit blocks, lazy chunk via import('./made/made'), never in first load (#1391)"
+      "max": 198366,
+      "main": 188920,
+      "why": "trip-split-kit: Split costs guest page, lazy chunk src/split/split.ts, never in first load (#1496)"
     }
   },
   "dropped": {

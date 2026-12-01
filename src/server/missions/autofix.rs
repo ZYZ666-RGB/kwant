@@ -80,7 +80,7 @@ const AUTH: [&str; 16] = [
 ];
 
 // A usage limit or empty balance: a retry before it resets only burns an attempt
-const QUOTA: [&str; 13] = [
+const QUOTA: [&str; 14] = [
     "usage limit",
     "hit your limit",
     "reached your limit",
@@ -92,9 +92,11 @@ const QUOTA: [&str; 13] = [
     "usage_limit_exceeded",
     "credit balance is too low",
     "billing_error",
-    // kwant's own messages when an account ran out (profile_turn.rs, drivers/engines.rs)
+    // kwant's own messages when an account ran out (profile_turn.rs, drivers/engines.rs), and
+    // when every account is out (`profile_turn::all_out_line`, routes.rs)
     "out of usage",
     "quota exceeded",
+    "every model is out",
 ];
 
 const TRANSIENT: [&str; 19] = [
@@ -1302,9 +1304,9 @@ mod tests {
         let auth = ProviderFailure { class: FailClass::Auth, retry_at: None, detail: "401".into() };
         // The exact texts a turn ends with, built by the code that writes them: a rewording breaks this
         let texts = [
-            give_up_notice("Ann", &p("This machine"), &auth, 1),
-            give_up_notice("Ann", &p("Work"), &auth, 2),
-            switch_notice(&p("Work"), &p("Personal"), &auth),
+            give_up_notice("Ann", &p("This machine"), &auth, 1, "UTC"),
+            give_up_notice("Ann", &p("Work"), &auth, 2, "UTC"),
+            switch_notice(&p("Work"), &p("Personal"), &auth, "UTC"),
             crate::drivers::engines::no_engine_notice("Ann", false).0,
             crate::drivers::engines::no_engine_notice("Ann", true).0,
             crate::drivers::engines::NO_CUSTOM_ACCOUNT.to_string(),
@@ -1343,9 +1345,13 @@ mod tests {
         let open = ProviderFailure { class: FailClass::Quota, retry_at: None, detail: String::new() };
         // The exact texts a turn ends with, built by the code that writes them: a rewording breaks this
         let texts = [
-            give_up_notice("Ann", &p("This machine"), &until, 1),
-            give_up_notice("Ann", &p("Work"), &open, 2),
-            switch_notice(&p("Work"), &p("Personal"), &until),
+            give_up_notice("Ann", &p("This machine"), &until, 1, "UTC"),
+            give_up_notice("Ann", &p("Work"), &open, 2, "UTC"),
+            switch_notice(&p("Work"), &p("Personal"), &until, "UTC"),
+            // every account is out (limit-stop-says-so: a hand-off it stopped says "Stopped: … hit
+            // a usage limit"), with and without the parked retry
+            crate::server::profile_turn::all_out_line("02:09 CET"),
+            "Every model is out until 02:09 CET.".to_string(),
             // and the Claude CLI's own usage-limit lines
             "Claude AI usage limit reached|1792162800".to_string(),
             "You've hit your limit · resets 5pm".to_string(),

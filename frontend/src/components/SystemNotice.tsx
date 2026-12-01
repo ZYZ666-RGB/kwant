@@ -3,6 +3,7 @@ import { AlertTriangle, Check, Gauge, Info, Loader2, PauseCircle, Play, RotateCc
 import { BudgetPausedMeta, HandoffCappedMeta, handoffCappedText, isAlreadyContinued, isChainGone } from '../chainBudget';
 import { compactTokens } from '../modelUsage';
 import { ExpiredApproval, Interruption, RetryState, RetryTarget, interruptionText, runRetryOnce } from '../interruptions';
+import { HAND_OFF_RETRY_HINT } from '../away';
 
 /** A note kwnt itself wrote (e.g. "Growth wasn't asked: …"): a quiet line, not a bot's reply. */
 export const SystemNotice: React.FC<{ messageId: string; text: string; flash?: boolean }> = ({ messageId, text, flash }) => (
@@ -28,11 +29,14 @@ export interface InterruptedNoticeProps {
   /** Set only on the newest notice the person hasn't moved past; without it there's no Retry. */
   retry?: RetryTarget | null;
   onRetry?: (target: RetryTarget) => void | Promise<unknown>;
+  /** failed-handoff-retry: the notice is in a hand-off's thread and Retry reruns the hand-off, so the result
+   * goes back to the chat that asked instead of the person's message being sent again here. */
+  handOff?: boolean;
   flash?: boolean;
 }
 
 /** A reply that ended without an answer (restart or stall), with Retry for the person's message. */
-export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId, interruption, retry, onRetry, flash }) => {
+export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId, interruption, retry, onRetry, handOff = false, flash }) => {
   const [state, setState] = useState<RetryState>('idle');
   // Set synchronously, so a second click before the re-render can't send twice.
   const lock = useRef<RetryState>('idle');
@@ -55,7 +59,7 @@ export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId,
           <AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
           <span className="min-w-0 whitespace-pre-line">
             {interruptionText(interruption)}
-            {canRetry && state !== 'sent' && <span className="text-amber-200/70"> Retry sends your message again.</span>}
+            {canRetry && state !== 'sent' && <span className="text-amber-200/70" data-retry-line>{handOff ? ` Retry: ${HAND_OFF_RETRY_HINT.charAt(0).toLowerCase()}${HAND_OFF_RETRY_HINT.slice(1)}` : ' Retry sends your message again.'}</span>}
           </span>
         </p>
         {canRetry && (

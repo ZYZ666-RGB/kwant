@@ -228,8 +228,8 @@ async fn a_front_desk_needs_a_bot_and_a_stable_address() {
 #[tokio::test]
 async fn each_guest_sees_only_their_own_conversation() {
     let d = setup().await;
-    let addr = d.env.state.pocket.listener.addr().expect("the guest listener runs");
     let (code, host) = desk(&d, json!({})).await;
+    let addr = d.env.state.pocket.listener.addr().expect("the guest listener runs");
     let (ann, ann_key) = joined(&d, &code, "Ann").await;
     let (ben, ben_key) = joined(&d, &code, "Ben").await;
     let mut ben_ws = ws_connect(addr, &code, Some((guest::guest_cookie(&code), ben_key.clone())), None, None).await;

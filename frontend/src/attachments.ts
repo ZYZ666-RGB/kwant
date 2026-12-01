@@ -277,6 +277,8 @@ export interface PendingUpload {
   size: number;
   /** The browser's MIME type, for the chip's icon. */
   mime?: string;
+  /** The picked file itself, so a photo's chip can show it before the upload ends. */
+  file?: File;
   /** 0–1 */
   progress: number;
   state: UploadState;

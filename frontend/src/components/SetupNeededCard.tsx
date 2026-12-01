@@ -16,6 +16,12 @@ export function parseSetupMeta(raw: unknown): SetupMeta | null {
   return { reason: m.reason === 'host_off' ? 'host_off' : 'no_account' };
 }
 
+/** The newest setup card's message id: a chat shows only that one, since every failed turn adds the same card. */
+export function newestSetupId(messages: ReadonlyArray<{ id: string; meta?: unknown }>): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i].meta && parseSetupMeta(messages[i].meta)) return messages[i].id;
+  return null;
+}
+
 /** The `ollama_down` detail line; `stillDown` once a Re-check has found Ollama still not answering. */
 export function ollamaDownDetail(url: string | undefined, stillDown: boolean): string {
   return `Ollama ${stillDown ? 'still ' : ''}isn't answering at ${url ?? 'the address in Settings'}. Start it, then try again.`;

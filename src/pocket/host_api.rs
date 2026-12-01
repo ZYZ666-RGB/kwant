@@ -25,6 +25,10 @@
 //!   adds the ones still waiting). 404 `not_a_wall` for any other kit
 //! - `GET    /api/pockets/:code/photo/:id` one Wall photo for the person's card, waiting ones too
 //!   (hidden ones 404 `no_such_photo`), as the guest port's host sees it. 404 for any other kit
+//! - `GET    /api/pockets/:code/app/versions`  `{live, versions: [{version, state, report, made_by, created_at}]}`
+//!   newest first: a bot-made app's versions (pa12 L5). 404 for any other kit
+//! - `POST   /api/pockets/:code/app/rollback`  (optional `{from}`) the same, after the newest earlier version that passed
+//!   its check went live again. 409 `nothing_to_roll_back`, 410 `ended`
 //! - `DELETE /api/pockets/:code`           204, final
 
 use super::kits::Viewer;
@@ -51,6 +55,37 @@ pub fn router() -> Router<AppState> {
         .route("/api/pockets/:code/reset-pin", post(reset_pin))
         .route("/api/pockets/:code/wall.zip", get(wall_zip))
         .route("/api/pockets/:code/photo/:id", get(photo))
+        .route("/api/pockets/:code/app/versions", get(app_versions))
+        .route("/api/pockets/:code/app/rollback", post(app_rollback))
+}
+
+/// pa12 L5: a bot-made app's versions for the person's card (person-only like every
+/// `/api/pockets` path).
+async fn app_versions(State(state): State<AppState>, Path(code): Path<String>) -> PResult<Json<Value>> {
+    found(&state, &code).await?;
+    let (versions, live) = super::made::versions::list(&state, &code).await?;
+    Ok(Json(json!({ "live": live, "versions": versions })))
+}
+
+/// pa12 L5: the card's one-tap rollback. An optional `{"from": N}` (the live version the card
+/// showed) makes a double tap or a retried request roll back once: 409 `live_changed` when the
+/// live version isn't N any more. An empty body rolls back from whatever is live.
+async fn app_rollback(State(state): State<AppState>, Path(code): Path<String>, body: axum::body::Bytes) -> PResult<Json<Value>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Body {
+        from: Option<i64>,
+    }
+    let from = if body.iter().all(u8::is_ascii_whitespace) {
+        None
+    } else {
+        serde_json::from_slice::<Body>(&body)
+            .map_err(|_| PocketError::new(StatusCode::BAD_REQUEST, "bad_rollback", "A rollback takes nothing, or {\"from\": the live version's number}."))?
+            .from
+    };
+    found(&state, &code).await?;
+    super::made::versions::rollback(&state, &code, from).await?;
+    app_versions(State(state), Path(code)).await
 }
 
 /// pa14: one Wall photo for the person's card (person-only like every `/api/pockets` path). The
@@ -91,7 +126,7 @@ async fn wall_zip(State(state): State<AppState>, Path(code): Path<String>, Query
 }
 
 fn off() -> PocketError {
-    PocketError::new(StatusCode::NOT_FOUND, "pocket_apps_off", "Pocket apps are off. Turn them on in Settings first.")
+    PocketError::new(StatusCode::NOT_FOUND, "pocket_apps_off", format!("Pocket apps are off. Turn them on in {}.", super::SWITCH_PAGE))
 }
 
 async fn on(state: &AppState) -> PResult<()> {

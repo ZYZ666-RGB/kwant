@@ -63,18 +63,22 @@ import { FlightSchoolSettings, TIERS, TIER_HINTS, TIER_LABELS, Tier, parseFlight
 import { DISCOVERY_CAPS, DISCOVERY_SETTING_EVENT, parseDiscoverySettings } from '../automationDiscovery';
 import { editorProps, isTextField } from '../escape';
 import type { AppSettingsPage } from '../nav';
+import { pocketApi } from '../pocketApi';
+import { openPocketCount, pocketHint, pocketOffWarning, pocketSaveError, pocketSwitchState } from '../pocketSetting';
 
 const RECOVERY_PCTS = [0, 10, 25, 50, 100];
 
 /** One labelled switch row, like the others in this dialog. */
-const SwitchRow: React.FC<{ id: string; label: string; hint: string; checked: boolean; onToggle: () => void; children?: React.ReactNode }> = ({
-  id,
-  label,
-  hint,
-  checked,
-  onToggle,
-  children,
-}) => (
+const SwitchRow: React.FC<{
+  id: string;
+  label: string;
+  hint: string;
+  checked: boolean;
+  onToggle: () => void;
+  children?: React.ReactNode;
+  /** More ids the switch is described by, after its hint (a warning line under it). */
+  describedBy?: string;
+}> = ({ id, label, hint, checked, onToggle, children, describedBy }) => (
   <div className="flex items-start gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800">
     <div className="flex-1 min-w-0">
       <p id={`${id}-label`} className="text-xs font-medium text-zinc-200">{label}</p>
@@ -87,7 +91,7 @@ const SwitchRow: React.FC<{ id: string; label: string; hint: string; checked: bo
       data-switch={id}
       aria-checked={checked}
       aria-labelledby={`${id}-label`}
-      aria-describedby={`${id}-hint`}
+      aria-describedby={describedBy ? `${id}-hint ${describedBy}` : `${id}-hint`}
       onClick={() => {
         playSfx('click');
         onToggle();
@@ -100,6 +104,100 @@ const SwitchRow: React.FC<{ id: string; label: string; hint: string; checked: bo
     </button>
   </div>
 );
+
+/**
+ * 0.10.0: Pocket apps for the whole kwant (`pocket_apps`, copy: release-0100/copy-pocket-default-on.md (a)).
+ * Saves on its own the moment it's flipped (POST /api/settings with only `pocket_apps`; the server answers
+ * that key alone), so it isn't part of the dialog's Save. A failed save puts the switch back.
+ */
+export const PocketAppsSetting: React.FC<{ value: string; kits: string[] }> = ({ value, kits }) => {
+  const [stored, setStored] = useState(value);
+  const saved = useRef(value);
+  const seq = useRef(0);
+  const [error, setError] = useState<string | null>(null);
+  const [warn, setWarn] = useState(false);
+  // Open pockets, counted while it's on; null until /api/pockets answers.
+  const [open, setOpen] = useState<number | null>(null);
+  // Counted while it's saved on (again after it's saved on), so a flip off still knows how many were open.
+  const [savedOn, setSavedOn] = useState(() => pocketSwitchState(value) !== 'off');
+  const state = pocketSwitchState(stored);
+  const on = state !== 'off';
+
+  useEffect(() => {
+    if (!savedOn) return;
+    let live = true;
+    pocketApi.list().then(
+      (l) => live && setOpen(openPocketCount(l.pockets ?? [])),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [savedOn]);
+
+  const save = async (next: 'on' | 'off') => {
+    const n = ++seq.current;
+    setError(null);
+    setStored(next);
+    setWarn(next === 'off');
+    let ok = false;
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pocket_apps: next }),
+      });
+      ok = res.ok;
+    } catch {
+      ok = false;
+    }
+    if (n !== seq.current) return;
+    if (ok) {
+      saved.current = next;
+      setSavedOn(next === 'on');
+      return;
+    }
+    setStored(saved.current);
+    setWarn(false);
+    setError(pocketSaveError(pocketSwitchState(saved.current) !== 'off'));
+  };
+
+  const warning = warn && state === 'off' ? pocketOffWarning(open) : null;
+  return (
+    <SwitchRow
+      id="pocket-apps"
+      label="Pocket apps"
+      hint={pocketHint(stored, kits)}
+      checked={on}
+      onToggle={() => void save(on ? 'off' : 'on')}
+      describedBy={warning ? 'pocket-apps-warn' : undefined}
+    >
+      {state === 'kits' && (
+        <button
+          type="button"
+          data-pocket-all-on
+          onClick={() => {
+            playSfx('click');
+            void save('on');
+          }}
+          className="-mb-3 sm:mb-0 sm:mt-1 inline-flex items-center min-h-[44px] sm:min-h-0 text-[11px] font-medium text-sky-300 hover:text-sky-200 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 rounded"
+        >
+          Turn all on
+        </button>
+      )}
+      {warning && (
+        <p id="pocket-apps-warn" role="status" className="mt-1 text-[11px] text-amber-300">
+          {warning}
+        </p>
+      )}
+      {error && (
+        <p id="pocket-apps-error" role="alert" className="mt-1 text-[11px] text-rose-300">
+          {error}
+        </p>
+      )}
+    </SwitchRow>
+  );
+};
 
 /** The Flight School switch and the tier new bots start at (Phase C3). */
 export const FlightSchoolSetting: React.FC<{ value: FlightSchoolSettings; onChange: (v: FlightSchoolSettings) => void }> = ({ value, onChange }) => (
@@ -173,6 +271,10 @@ interface SettingsData {
   work_ahead_daily_cap?: number;
   /** Idea jar (0.7): takes a day per space; 0 = off. Missing on older servers. */
   idea_jar_daily_cap?: number;
+  /** Pocket apps: `off`, `on` or the kits that are on (`santa`, `quiz,santa`). Missing on older servers. */
+  pocket_apps?: string;
+  /** Every kit this build has, in order. */
+  pocket_kits?: string[];
 }
 
 /**
@@ -788,6 +890,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                     className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${agentTools ? 'translate-x-4' : ''}`}
                   />
                 </button>
+              </div>
+            )}
+            {typeof settings?.pocket_apps === 'string' && (
+              <div data-setting-row>
+                <PocketAppsSetting key={settings.pocket_apps} value={settings.pocket_apps} kits={Array.isArray(settings.pocket_kits) ? settings.pocket_kits : []} />
               </div>
             )}
 

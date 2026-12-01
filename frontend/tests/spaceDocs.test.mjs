@@ -90,6 +90,8 @@ test('checkFile: name, then kind, then size, before anything is sent (QA F2 incl
     ['Returns policy.PDF', MB, null, 'upper-case extension'],
     ['notes.markdown', 10, null, '.markdown'],
     ['prices.txt', 2 * MB, null, 'exactly 2 MB'],
+    ['prices.csv', 10, null, 'csv (read as text)'],
+    ['Prices.CSV', 10, null, 'csv in capitals'],
     ['big.pdf', 2 * MB + 1, 'too_large', 'over 2 MB'],
     ['Staff handbook.docx', 10, 'wrong_kind', 'docx'],
     ['README', 10, 'wrong_kind', 'no extension'],
@@ -116,7 +118,8 @@ test('words: sizes, meta line, marks, folder and problem rows', () => {
   assert.equal(m.docMeta({ name: 'faq.md', size: 18 * 1024, modified: '2026-11-13T08:00:00Z' }, now), '18 KB · updated today');
   assert.equal(m.docMeta({ name: 'one.pdf', size: 2048, modified: '2026-11-12T08:00:00Z', pages: 1 }, now), '1 page · 2 KB · updated yesterday');
   assert.equal(m.updatedWhen('2026-10-28T08:00:00Z', now), 'Oct 28');
-  assert.deepEqual(['a.pdf', 'b.MD', 'c.markdown', 'd.txt', 'e.docx', 'f'].map(m.markOf), ['PDF', 'MD', 'MD', 'TXT', 'DOCX', 'FILE']);
+  assert.deepEqual(['a.pdf', 'b.MD', 'c.markdown', 'd.txt', 'e.docx', 'f', 'g.csv'].map(m.markOf), ['PDF', 'MD', 'MD', 'TXT', 'DOCX', 'FILE', 'CSV']);
+  assert.ok(m.DOC_ACCEPT.split(',').includes('.csv') && m.DOC_ACCEPT.split(',').includes('text/csv'), m.DOC_ACCEPT);
   assert.equal(m.shortFolder('/home/me/.kwnt/docs'), '~/.kwnt/docs');
   assert.equal(m.shortFolder('/Users/ana/Library/kwnt/spaces/7f3a9c2e1b4d/docs'), '~/Library/kwnt/spaces/7f3a9c2e…/docs');
   assert.equal(m.shortFolder('/home/me/.kwnt/spaces/spc_7f3a9c2e1b4d/docs'), '~/.kwnt/spaces/spc_7f3a…/docs', 'a real space id keeps 8 characters');

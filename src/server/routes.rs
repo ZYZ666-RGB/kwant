@@ -7,6 +7,7 @@ use crate::db::spaces::SpaceId;
 use crate::db::DbError;
 use crate::drivers::{find_cli_binary, RoutingCandidate, RuntimeEvent, TurnInput};
 use crate::router::{parse_mentions_with_lookup, TagMention, TeamDecision};
+use crate::router::tags::{answers_to, mention_handle};
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -104,8 +105,9 @@ pub async fn list_kwants(
     Ok(Json(out))
 }
 
-/// Trims the name and rejects names that can't be @mentioned or clash with another kwant in the
-/// space. Other spaces may use the same name.
+/// Trims the name and collapses runs of whitespace inside it to one space; rejects an empty name,
+/// an `@`, and a name whose @handle ([`mention_handle`]) another kwant in the space already
+/// answers to ("Shop helper" next to "ShopHelper"). Other spaces may use the same name.
 #[allow(clippy::result_large_err)]
 async fn validate_kwant_name(
     state: &AppState,
@@ -113,16 +115,21 @@ async fn validate_kwant_name(
     name: &mut String,
     own_id: Option<&str>,
 ) -> Result<(), Response> {
-    *name = name.trim().to_string();
+    *name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {
         return Err(api_error(StatusCode::BAD_REQUEST, "a bot needs a name"));
     }
-    if name.contains(char::is_whitespace) || name.contains('@') {
-        return Err(api_error(StatusCode::BAD_REQUEST, "a bot name can't contain spaces or @"));
+    if name.contains('@') {
+        return Err(api_error(StatusCode::BAD_REQUEST, "a bot name can't contain @"));
     }
     let kwants = state.db.list_kwants(space).await.map_err(|e| db_error(&e, ""))?;
-    if kwants.iter().any(|k| Some(k.id.as_str()) != own_id && k.name.eq_ignore_ascii_case(name)) {
+    let others = || kwants.iter().filter(|k| Some(k.id.as_str()) != own_id);
+    if others().any(|k| k.name.eq_ignore_ascii_case(name)) {
         return Err(api_error(StatusCode::CONFLICT, format!("a bot called {name} already exists in this space")));
+    }
+    let handle = mention_handle(name);
+    if others().any(|k| mention_handle(&k.name).eq_ignore_ascii_case(&handle)) {
+        return Err(api_error(StatusCode::CONFLICT, format!("another bot in this space already answers to @{handle}")));
     }
     Ok(())
 }
@@ -572,13 +579,13 @@ pub(crate) async fn messages_page(
     }
 }
 
-pub async fn list_teams(State(state): State<AppState>, Scope(space): Scope) -> Result<Json<Vec<Team>>, StatusCode> {
-    state
-        .db
-        .list_teams(&space)
-        .await
-        .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+/// Each team carries its Framework, stop choice and hats (df2, [`super::frameworks::TeamView`]).
+#[allow(clippy::result_large_err)]
+pub async fn list_teams(State(state): State<AppState>, Scope(space): Scope) -> Result<Json<Vec<super::frameworks::TeamView>>, axum::response::Response> {
+    let internal = || StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let teams = state.db.list_teams(&space).await.map_err(|_| internal())?;
+    let settings = state.db.team_frameworks(&space).await.map_err(|_| internal())?;
+    super::frameworks::views(&state, teams, &settings).await.map(Json)
 }
 
 #[allow(clippy::result_large_err)]
@@ -586,7 +593,7 @@ pub async fn create_team(
     State(state): State<AppState>,
     Scope(space): Scope,
     Json(mut payload): Json<NewTeam>,
-) -> Result<Json<Team>, axum::response::Response> {
+) -> Result<Json<super::frameworks::TeamView>, axum::response::Response> {
     check_team_name(&state, &space, &mut payload.name, None).await?;
     check_workspace(&state, &space, None, &payload).await?;
     let team = state
@@ -596,17 +603,18 @@ pub async fn create_team(
         .map_err(|e| db_error(&e, &team_clash(&payload.name)))?;
     // Dev mode watches each team's repo (team-repos.md T3)
     super::dev::repo::reconcile_soon(&state, &space);
-    Ok(Json(team))
+    super::frameworks::view(&state, team).await.map(Json)
 }
 
+#[allow(clippy::result_large_err)]
 pub async fn get_team(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<Team>, StatusCode> {
+) -> Result<Json<super::frameworks::TeamView>, axum::response::Response> {
     match state.db.get_team(&id).await {
-        Ok(Some(team)) => Ok(Json(team)),
-        Ok(None) => Err(StatusCode::NOT_FOUND),
-        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+        Ok(Some(team)) => super::frameworks::view(&state, team).await.map(Json),
+        Ok(None) => Err(StatusCode::NOT_FOUND.into_response()),
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
     }
 }
 
@@ -623,7 +631,7 @@ pub async fn update_team(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(mut payload): Json<UpdateTeamPayload>,
-) -> Result<Json<Team>, axum::response::Response> {
+) -> Result<Json<super::frameworks::TeamView>, axum::response::Response> {
     let status = |s: StatusCode| s.into_response();
     if let Some(text) = &payload.instructions {
         if super::continuity::check_instructions(text).is_err() {
@@ -648,7 +656,7 @@ pub async fn update_team(
                 team.instructions = Some(text.trim().to_string()).filter(|t| !t.is_empty());
             }
             super::dev::repo::reconcile_soon(&state, &space);
-            Ok(Json(team))
+            super::frameworks::view(&state, team).await.map(Json)
         }
         Ok(None) => Err(status(StatusCode::NOT_FOUND)),
         Err(e) => Err(db_error(&e, &team_clash(&payload.team.name))),
@@ -1625,7 +1633,7 @@ pub fn refusal_line(groups: &[(String, Vec<String>)]) -> Option<String> {
 async fn unknown_mention(scope: &TurnScope, name: &str) -> String {
     let space = scope.teammates.first().map(|k| SpaceId::new(&k.space_id));
     let in_space = match &space {
-        Some(space) => scope.state.db.list_kwants(space).await.unwrap_or_default().iter().any(|k| k.name.eq_ignore_ascii_case(name)),
+        Some(space) => scope.state.db.list_kwants(space).await.unwrap_or_default().iter().any(|k| answers_to(&k.name, name)),
         None => false,
     };
     if in_space {
@@ -1948,7 +1956,7 @@ pub fn repeat_key(task: &str, name: &str) -> String {
 
 /// Whether `line` @mentions `name` (case-insensitive, whole name).
 fn mentions(line: &str, name: &str) -> bool {
-    let (line, at) = (line.to_lowercase(), format!("@{}", name.to_lowercase()));
+    let (line, at) = (line.to_lowercase(), format!("@{}", mention_handle(name).to_lowercase()));
     line.match_indices(&at).any(|(i, _)| !line[i + at.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))
 }
 
@@ -1964,7 +1972,7 @@ fn failure_streak<'a>(this_request: impl DoubleEndedIterator<Item = &'a crate::d
 /// the board (Oleks, 2026-10-29: four cards all named after his message). `None` when the line
 /// says nothing past the mention, or when it @mentions others too (the same words for each).
 pub fn handoff_title(text: &str, name: &str) -> Option<String> {
-    let mention = format!("@{}", name.to_lowercase());
+    let mention = format!("@{}", mention_handle(name).to_lowercase());
     let line = text.lines().find(|l| l.to_lowercase().contains(&mention))?;
     if line.match_indices('@').filter(|&(i, _)| line[i + 1..].starts_with(char::is_alphanumeric)).count() > 1 {
         return None;
@@ -1999,7 +2007,7 @@ pub fn handoff_title(text: &str, name: &str) -> Option<String> {
 /// (and a board card) each, so every piece is reviewed and verified on its own; one line, or a
 /// line naming several teammates, leaves the whole message as one task, as before.
 pub fn handoff_lines(text: &str, name: &str) -> Vec<String> {
-    let tag = format!("@{}", name.to_lowercase());
+    let tag = format!("@{}", mention_handle(name).to_lowercase());
     let mut fenced = false;
     let mut out: Vec<String> = Vec::new();
     for line in text.lines() {
@@ -2020,7 +2028,7 @@ pub fn handoff_lines(text: &str, name: &str) -> Vec<String> {
 
 /// The first line of `text` that @mentions `name`, without its list marker, for a relayed task's title.
 fn mention_line(text: &str, name: &str) -> Option<String> {
-    let tag = format!("@{}", name.to_lowercase());
+    let tag = format!("@{}", mention_handle(name).to_lowercase());
     text.lines().find(|l| l.to_lowercase().contains(&tag)).map(|l| {
         l.trim().trim_start_matches(['-', '*', '•', '>', ' ']).replace(['*', '`'], "").trim().to_string()
     })
@@ -2501,6 +2509,8 @@ struct Carried {
     delivery_seen: Option<DeliverySeen>,
     /// Who started the turn: the delivery check's continuation answers the same message.
     source: Option<super::bot_status::TurnSource>,
+    /// A hand-off's continuation fails on an engine error too (#1480).
+    error_result_fails: bool,
     /// A team lead's continuation may @mention too: its push waits for those hand-offs as well.
     mention_push: Option<super::mention_push::Slot>,
 }
@@ -2522,12 +2532,13 @@ impl Carried {
             delivery_seen: o.delivery_seen.clone(),
             source: o.source.clone(),
             mention_push: o.mention_push.clone(),
+            error_result_fails: o.error_result_fails,
         }
     }
 
     fn into_opts(self) -> TurnOpts {
-        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, delivery_seen: _, source, mention_push } = self;
-        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, source, mention_push, ..Default::default() }
+        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, delivery_seen: _, source, mention_push, error_result_fails } = self;
+        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, source, mention_push, error_result_fails, ..Default::default() }
     }
 
     /// The delivery check's continuation of the turn: checked against the first turn's `plan`
@@ -3419,6 +3430,8 @@ async fn run_kwant_turn_inner(
         // The agents' own continuity tools, for engines that can call MCP tools
         let self_scope = (engine.is_some() && !opts.no_tools && super::continuity::agent_tools_enabled(state).await).then(|| turn_scope.clone());
         let browser_sign_in = self_scope.as_ref().is_some_and(super::continuity::offers_browser_sign_in);
+        // space-docs-for-every-bot: the space_docs tool exists only where the own tools do
+        let own_tools = self_scope.is_some();
         let card_opts = super::mcp_runtime::TurnApprovalOpts {
             routed: Some((target_model.clone(), effort_level.clone())),
             always_ask: opts.always_ask,
@@ -3481,9 +3494,22 @@ async fn run_kwant_turn_inner(
         // 10c: a space with its own documents tells the bot how to quote them with the word-for-word
         // check (the web cite call lives in the browser block, which doesn't know the space)
         // (QA F1: chat, routine and hand-off turns only, the allow-list tool notes use)
+        // space-docs-for-every-bot: a turn whose first engine has no shell (an API engine, the same
+        // `needs_folder_tools` the attempt loop sets below) is told to use the space_docs tool, not curl
         if !no_tools && !opts.fresh_eyes && super::tool_notes::wants(opts.purpose.as_deref()) {
             let space = crate::db::spaces::SpaceId::new(&target_kwant.space_id);
-            lessons.push_str(&super::space_docs::prompt_block(state, &space).await);
+            if super::space_docs::has_docs(state, &space) {
+                let no_shell = own_tools
+                    && super::profile_turn::needs_folder_tools(
+                        state,
+                        attempts.first().and_then(Option::as_ref),
+                        &target_model,
+                        configured_key.clone(),
+                        endpoint.clone(),
+                    )
+                    .await;
+                lessons.push_str(&super::space_docs::prompt_block(state, &space, !no_shell));
+            }
         }
         let continuity = super::continuity::prompt_block_memories(
             state,
@@ -3745,7 +3771,10 @@ async fn run_kwant_turn_inner(
                 // Same engine: today's line, only when it failed just now. Another engine: one
                 // quiet line per chat per outage, also when the account was skipped up front.
                 let notice = match (profile.as_ref(), &from.failure) {
-                    (Some(to), Some(failure)) if same_engine => Some(super::profile_turn::switch_notice(&from.profile, to, failure)),
+                    (Some(to), Some(failure)) if same_engine => {
+                        let tz = crate::zombie::settings::local_tz(&state.db).await;
+                        Some(super::profile_turn::switch_notice(&from.profile, to, failure, &tz))
+                    }
                     (Some(to), _) if !same_engine => {
                         let until = match from.until {
                             Some(t) => Some(super::profile_turn::clock_text(state, t).await),
@@ -4050,7 +4079,8 @@ async fn run_kwant_turn_inner(
                 }
                 let text = match profile {
                     Some(p) => {
-                        super::profile_turn::give_up_notice(&target_kwant.name, p, &failure, i + 1)
+                        let tz = crate::zombie::settings::local_tz(&state.db).await;
+                        super::profile_turn::give_up_notice(&target_kwant.name, p, &failure, i + 1, &tz)
                     }
                     None => format!(
                         "⚠️ [{}] The model provider refused the turn ({}). {}",
@@ -4197,7 +4227,17 @@ async fn run_kwant_turn_inner(
             // (its spend is booked above either way)
             if opts.error_result_fails && output.is_error {
                 let first = output.text.lines().map(str::trim).find(|l| !l.is_empty());
-                return Err(first.map_or_else(|| format!("the {target_model} turn ended with an error"), String::from));
+                let why = first.map_or_else(|| format!("the {target_model} turn ended with an error"), String::from);
+                // #1480: saved as a failed turn, as a driver error is (a hand-off's thread shows it)
+                if !opts.quiet_failure && !opts.unsaved {
+                    let msg = NewMessage {
+                        reasoning_content: with_notices(opts.label.clone()),
+                        ..scope.message("kwant", &target_kwant.name, turn_failed_text(&target_kwant.name, &why, &event_broadcast.activity))
+                    };
+                    let meta = with_failure_meta(Some(json!({"kind": "turn_failed"})), &opts.failure_meta);
+                    scope.save(&msg, super::activity::with_activity(meta, activity)).await;
+                }
+                return Err(why);
             }
 
             let mut reply_text = output.text.clone();
@@ -4670,7 +4710,7 @@ async fn send_chat_routed(
     let mentions = parse_mentions_with_lookup(&payload.prompt, |tag| {
         if all_teams.iter().any(|t| t.name.eq_ignore_ascii_case(tag)) {
             Some(true)
-        } else if all_kwants.iter().any(|k| k.name.eq_ignore_ascii_case(tag)) {
+        } else if all_kwants.iter().any(|k| answers_to(&k.name, tag)) {
             Some(false)
         } else {
             None
@@ -5112,12 +5152,12 @@ async fn send_chat_routed(
         let target_kwant = if let Some(kname) = kwant_mention {
             all_kwants
                 .iter()
-                .find(|k| k.name.eq_ignore_ascii_case(kname))
+                .find(|k| answers_to(&k.name, kname))
                 .cloned()
         } else if let Some(kid) = &payload.kwant_id {
             all_kwants
                 .iter()
-                .find(|k| &k.id == kid || k.name.eq_ignore_ascii_case(kid))
+                .find(|k| &k.id == kid || answers_to(&k.name, kid))
                 .cloned()
         } else if let Some((asker, _)) = awaiting.clone() {
             let reason = format!("{} asked you a question here, so your reply goes back to {}", asker.name, asker.name);

@@ -168,13 +168,15 @@ test("desktop: no room while a reply streams (the tag is hidden then), and it is
   }
 });
 
-test("phone: unchanged, the tag sits in the @ button's own box and the composer makes no room", () => {
+// bot-remembers-minors c: the phone tag now sits above the field too (31q), so the same room rule holds there.
+test("phone: the tag stays on the @ button's column, sits above the field, and the composer makes the same room", () => {
   phoneNow = true;
   const v = ui.mount(props());
   try {
     assert.ok(tag(v.host), "phone tag shows");
-    assert.equal(room(), 0);
-    assert.equal(v.host.querySelector("[data-new-tag-room]"), null);
+    assert.ok(tag(v.host).closest('button[aria-label="Mention a bot"]'), "anchored to the @ button");
+    assert.equal(room(), 16, "783 (edge) + 4 (clear) - 771 (tag top)");
+    assert.ok(v.host.querySelector("[data-new-tag-room]"));
   } finally {
     v.unmount();
     phoneNow = false;

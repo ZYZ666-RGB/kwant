@@ -8,6 +8,8 @@
 //!   answers (`{quote, url, link}`) or refused with cite.rs's own reason (422).
 //! - `GET /api/spaces/:id/docs/page?file=&page=&quote=`: one page's text for the viewer, split
 //!   around the quote where cite would tick it ([`page_view`]).
+//! - The `space_docs` kwant tool ([`tool`], [`tool_call`]): the same list, read and cite for the
+//!   turn's own space, for a bot without a shell (an API engine) to reach the routes above.
 //! - `POST /api/spaces/:id/docs?name=&replace=1` (the file as the raw body) and
 //!   `DELETE /api/spaces/:id/docs/:name`: the person adds and removes documents. Both are
 //!   person-only (`auth::person_only`): a bot must never write the words it then quotes.
@@ -15,8 +17,8 @@
 //! The folder is `<space's data folder>/docs` ([`docs_dir`]): one per space, outside every bot's
 //! work folder, so a bot working in its folder can't write the words it then cites. Only the
 //! folder's own files are read (no subfolders), each opened from the folder's descriptor without
-//! following a link ([`safe_fs::Dir`]); a `docs` that is itself a link is refused. Text, Markdown
-//! and PDF (its text layer, the reader attachments use: no OCR, no model call), 2 MB a file, 200
+//! following a link ([`safe_fs::Dir`]); a `docs` that is itself a link is refused. Text, Markdown,
+//! CSV (read as text) and PDF (its text layer, the reader attachments use: no OCR, no model call), 2 MB a file, 200
 //! files a space. Only [`upload`] and [`remove`] write: one at a time, a new file through a hidden
 //! temporary file in the folder and a rename, so a reader never sees half a document.
 #![allow(clippy::result_large_err)]
@@ -49,7 +51,7 @@ const MAX_SCAN: usize = 2_000;
 /// Counting a PDF's pages for the list is given this long.
 const PAGE_COUNT_SECS: u64 = 5;
 /// The kinds of file read, by extension (any case).
-const KINDS: [&str; 4] = ["md", "markdown", "txt", "pdf"];
+const KINDS: [&str; 5] = ["md", "markdown", "txt", "csv", "pdf"];
 /// A new document's name is at most this many bytes (file systems stop at 255).
 const MAX_NAME_BYTES: usize = 200;
 /// Characters of page text the viewer gets on each side of the quote (or after the page start).
@@ -80,7 +82,7 @@ pub fn bad_name(name: &str) -> Option<&'static str> {
     plain_name_problem(name).or_else(|| kind_of(name).is_none().then_some(WRONG_KIND))
 }
 
-const WRONG_KIND: &str = "only .md, .markdown, .txt and .pdf documents can be read";
+const WRONG_KIND: &str = "only .md, .markdown, .txt, .csv and .pdf documents can be read";
 
 /// Why `name` isn't a plain file name in the folder (any kind).
 fn plain_name_problem(name: &str) -> Option<&'static str> {
@@ -731,22 +733,32 @@ pub async fn page(
     }
 }
 
-/// The lines a bot's turn gets when its space has documents: where they are listed and the call
-/// that cites one. Empty when the space has none, so other turns' prompts don't change.
-pub async fn prompt_block(state: &AppState, space: &SpaceId) -> String {
-    // Names only: a turn never opens or parses the documents
-    let has_docs = match open_docs(&docs_dir(&state.config.data_dir, space)) {
+/// Whether the space has a document a turn could read: names only, a turn never opens or parses
+/// the documents here. Without one a turn gets no [`prompt_block`], so other prompts don't change.
+pub fn has_docs(state: &AppState, space: &SpaceId) -> bool {
+    match open_docs(&docs_dir(&state.config.data_dir, space)) {
         Ok(Some(docs)) => doc_names(&docs).is_ok_and(|(names, _)| names.iter().any(|(_, len)| *len <= MAX_FILE_BYTES)),
         _ => false,
-    };
-    if !has_docs {
-        return String::new();
     }
-    prompt_lines(&format!("http://127.0.0.1:{}/api/spaces/{}/docs", state.config.port, encode(space.as_str())))
 }
 
-/// [`prompt_block`]'s text for the docs address `api`.
-pub fn prompt_lines(api: &str) -> String {
+/// The lines a bot's turn gets when its space has documents ([`has_docs`]): with a shell, the two
+/// curl calls; without one (an API engine, #715), the [`TOOL`] tool.
+pub fn prompt_block(state: &AppState, space: &SpaceId, shell: bool) -> String {
+    prompt_lines(&format!("http://127.0.0.1:{}/api/spaces/{}/docs", state.config.port, encode(space.as_str())), shell)
+}
+
+/// [`prompt_block`]'s text for the docs address `api`; `shell`: the turn can run curl.
+pub fn prompt_lines(api: &str, shell: bool) -> String {
+    if !shell {
+        return format!(
+            "\n\n[Space documents]\n\
+            This space keeps its own documents (FAQ, policies, prices, catalogue): list them with the {TOOL} tool (action list), \
+            read one with action read, and quote one with action cite (file and the exact words), which checks the words are in \
+            that file word for word and once and returns quote, url and link; when you answer from the space's own papers, \
+            back each fact with it, and if it refuses, quote the file exactly or quote more, never from memory."
+        );
+    }
     format!(
         "\n\n[Space documents]\n\
         This space keeps its own documents (FAQ, policies, prices, catalogue): list them with curl -sS '{api}', and quote one with \
@@ -754,6 +766,139 @@ pub fn prompt_lines(api: &str) -> String {
         which checks the words are in that file word for word and once and returns quote, url and link; when you answer from the \
         space's own papers, back each fact with it, and if it refuses, quote the file exactly or quote more, never from memory."
     )
+}
+
+// ── The `space_docs` tool: the same reads for a bot without a shell ─────────────────────
+
+/// The kwant tool that lists, reads and cites the turn's own space's documents. Read-only.
+pub const TOOL: &str = "space_docs";
+/// Characters of a document [`TOOL`] `read` returns at most (read_attachment's cap).
+pub const READ_CHARS: usize = 100_000;
+
+pub fn tool() -> serde_json::Value {
+    json!({
+        "name": TOOL,
+        "description": "Your space's own documents (FAQ, policies, prices, catalogue), kept by the person. \
+            action list: their names, sizes and PDF pages. action read: one document's text (file; page for one PDF page). \
+            action cite: check exact words against a document (file, quote): they must be in it word for word and only once \
+            (spaces and line breaks don't matter, capitals do); you get {quote, url, link}, or the reason it refused. \
+            When you answer from these documents, back each fact with cite; if it refuses, quote the file exactly or quote more, \
+            never from memory. Read-only: only the person adds or removes documents.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "read", "cite"]},
+                "file": {"type": "string", "description": "A document's name as the list gives it, e.g. prices.csv"},
+                "page": {"type": "integer", "minimum": 1, "description": "read: one page of a PDF (from 1)"},
+                "quote": {"type": "string", "description": "cite: the exact words, copied from your read"},
+            },
+            "required": ["action"],
+        },
+    })
+}
+
+/// A refusal's `error` words, as the API would answer them.
+async fn refusal_text(r: Response) -> String {
+    let status = r.status();
+    let bytes = axum::body::to_bytes(r.into_body(), 64 * 1024).await.unwrap_or_default();
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(String::from))
+        .unwrap_or_else(|| status.to_string())
+}
+
+/// [`TOOL`]: list, read or cite in the turn's own space (never one named in the arguments).
+pub async fn tool_call(state: &AppState, scope: &super::continuity::SelfScope, args: &serde_json::Value) -> (String, bool) {
+    let Some(space) = state.db.space_of_kwant(&scope.kwant_id).await.ok().flatten() else {
+        return ("You aren't in a space, so there are no space documents to read.".into(), true);
+    };
+    if let Err(r) = super::spaces::ensure_active(state, &space).await {
+        return (refusal_text(r).await, true);
+    }
+    run_tool(&docs_dir(&state.config.data_dir, &space), &space, args).await
+}
+
+/// [`tool_call`] on the docs folder `dir` of `space`.
+async fn run_tool(dir: &std::path::Path, space: &SpaceId, args: &serde_json::Value) -> (String, bool) {
+    let file = args["file"].as_str().unwrap_or("").trim();
+    match args["action"].as_str().unwrap_or("").trim() {
+        "list" => match list_docs(dir).await {
+            Ok((docs, _)) if docs.is_empty() => ("This space has no documents.".into(), false),
+            Ok((docs, more)) => {
+                let mut lines: Vec<String> = docs
+                    .iter()
+                    .map(|d| {
+                        let mut line = format!("- {} ({})", d.name, size_words(d.size));
+                        if let Some(n) = d.pages {
+                            line.push_str(&format!(", {n} page{}", if n == 1 { "" } else { "s" }));
+                        }
+                        if d.too_large {
+                            line.push_str(", over 2 MB: can't be read or cited");
+                        }
+                        line
+                    })
+                    .collect();
+                if more {
+                    lines.push(format!("(only the first {MAX_FILES} are listed)"));
+                }
+                (lines.join("\n"), false)
+            }
+            Err(r) => (refusal_text(r).await, true),
+        },
+        "read" => {
+            let pages = match read_doc(dir, file).await {
+                Ok(p) => p,
+                Err(r) => return (refusal_text(r).await, true),
+            };
+            let page = args["page"].as_u64().map(|n| n as usize);
+            let body = match page {
+                Some(n) if n == 0 || n > pages.len() => {
+                    return (format!("{file} has no page {n} (it has {})", pages.len()), true);
+                }
+                Some(n) if is_pdf(file) => format!("--- {file}, page {n} of {} ---\n{}", pages.len(), pages[n - 1]),
+                _ if is_pdf(file) => {
+                    let mut out = format!("--- {file} ({} pages) ---", pages.len());
+                    for (i, p) in pages.iter().enumerate() {
+                        out.push_str(&format!("\n--- page {} ---\n{p}", i + 1));
+                    }
+                    out
+                }
+                _ => format!("--- {file} ---\n{}", pages.concat()),
+            };
+            (cut_chars(body, READ_CHARS), false)
+        }
+        "cite" => {
+            let pages = match read_doc(dir, file).await {
+                Ok(p) => p,
+                Err(r) => return (refusal_text(r).await, true),
+            };
+            let quote = args["quote"].as_str().unwrap_or("");
+            match cite::cite_text(&frames(space, file, &pages), quote) {
+                Ok(c) => (json!(c).to_string(), false),
+                Err(why) => (why, true),
+            }
+        }
+        other => (format!("action must be list, read or cite (got {other:?})"), true),
+    }
+}
+
+fn size_words(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} bytes")
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
+}
+
+/// `text` cut to `max` characters, saying how much was left out.
+fn cut_chars(text: String, max: usize) -> String {
+    let total = text.chars().count();
+    if total <= max {
+        return text;
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push_str(&format!("\n[… cut: {} more characters; for a PDF, read one page at a time with page]", total - max));
+    out
 }
 
 #[cfg(test)]
@@ -772,6 +917,8 @@ mod tests {
             ("faq.md", true),
             ("Returns Policy.PDF", true),
             ("prices.txt", true),
+            ("prices.csv", true),
+            ("Prices.CSV", true),
             ("notes.markdown", true),
             ("", false),
             ("../secret.md", false),
@@ -908,10 +1055,95 @@ mod tests {
 
     #[test]
     fn the_prompt_names_both_calls() {
-        let p = prompt_lines("http://127.0.0.1:8787/api/spaces/shop/docs");
+        let p = prompt_lines("http://127.0.0.1:8787/api/spaces/shop/docs", true);
         assert!(p.contains("curl -sS 'http://127.0.0.1:8787/api/spaces/shop/docs'"), "{p}");
         assert!(p.contains("'http://127.0.0.1:8787/api/spaces/shop/docs/cite'"), "{p}");
         assert!(p.contains("never from memory"), "{p}");
+    }
+
+    #[test]
+    fn a_turn_without_a_shell_is_told_the_tool_not_curl() {
+        let p = prompt_lines("http://127.0.0.1:8787/api/spaces/shop/docs", false);
+        assert!(!p.contains("curl") && !p.contains("http://"), "{p}");
+        for words in ["[Space documents]", "space_docs tool (action list)", "action read", "action cite", "word for word and once", "never from memory"] {
+            assert!(p.contains(words), "{words}: {p}");
+        }
+        // The tool's own schema offers exactly those three actions and reads only
+        let t = tool();
+        assert_eq!(t["name"], TOOL);
+        assert_eq!(t["inputSchema"]["properties"]["action"]["enum"], serde_json::json!(["list", "read", "cite"]));
+        assert!(t["description"].as_str().unwrap().contains("Read-only"));
+    }
+
+    const PRICES: &str = "item,price_eur\nbun,2.40\ncroissant,1.90\nsourdough loaf,5.50\n";
+
+    async fn tool_in(dir: &std::path::Path, args: serde_json::Value) -> (String, bool) {
+        run_tool(dir, &space(), &args).await
+    }
+
+    #[tokio::test]
+    async fn the_tool_lists_reads_and_cites_a_csv_price_list() {
+        let (_tmp, dir) = docs_folder();
+        std::fs::write(dir.join("prices.csv"), PRICES).unwrap();
+        let (list, err) = tool_in(&dir, json!({"action": "list"})).await;
+        assert!(!err, "{list}");
+        assert_eq!(list.lines().collect::<Vec<_>>(), ["- faq.md (95 bytes)", "- plan.pdf (892 bytes), 2 pages", "- prices.csv (59 bytes)"], "{list}");
+        let (read, err) = tool_in(&dir, json!({"action": "read", "file": "prices.csv"})).await;
+        assert_eq!((read.as_str(), err), (format!("--- prices.csv ---\n{PRICES}").as_str(), false));
+        let (cited, err) = tool_in(&dir, json!({"action": "cite", "file": "prices.csv", "quote": "bun,2.40"})).await;
+        assert!(!err, "{cited}");
+        let c: serde_json::Value = serde_json::from_str(&cited).unwrap();
+        assert_eq!((c["quote"].as_str(), c["url"].as_str()), (Some("bun,2.40"), Some("kwant-doc://shop/prices.csv")), "{c}");
+        assert!(c["link"].as_str().unwrap().starts_with("kwant-doc://shop/prices.csv#:~:text="), "{c}");
+        // A price that isn't in the file is refused with cite.rs's words, never guessed
+        let (why, err) = tool_in(&dir, json!({"action": "cite", "file": "prices.csv", "quote": "bun,2.50"})).await;
+        assert!(err && why.contains("aren't on the page as given"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn the_tool_reads_a_pdf_page_by_page_and_refuses_a_page_it_hasnt() {
+        let (_tmp, dir) = docs_folder();
+        let (all, _) = tool_in(&dir, json!({"action": "read", "file": "plan.pdf"})).await;
+        assert!(all.starts_with("--- plan.pdf (2 pages) ---\n--- page 1 ---\n") && all.contains("--- page 2 ---\n"), "{all}");
+        let (two, err) = tool_in(&dir, json!({"action": "read", "file": "plan.pdf", "page": 2})).await;
+        assert!(!err && two.starts_with("--- plan.pdf, page 2 of 2 ---\n") && two.contains("Budget is 42 euros"), "{two}");
+        assert!(!two.contains("PAGE_ONE_MARKER"), "{two}");
+        for page in [0, 3] {
+            let (why, err) = tool_in(&dir, json!({"action": "read", "file": "plan.pdf", "page": page})).await;
+            assert_eq!((why.as_str(), err), (format!("plan.pdf has no page {page} (it has 2)").as_str(), true));
+        }
+        let (cited, _) = tool_in(&dir, json!({"action": "cite", "file": "plan.pdf", "quote": "Budget is 42 euros"})).await;
+        assert!(cited.contains("kwant-doc://shop/plan.pdf#page=2"), "{cited}");
+    }
+
+    #[tokio::test]
+    async fn the_tool_refuses_what_the_api_refuses_with_the_same_words() {
+        let (tmp, dir) = docs_folder();
+        std::fs::write(tmp.path().join("secret.md"), "the secret words").unwrap();
+        std::fs::write(dir.join("big.txt"), vec![b'a'; MAX_FILE_BYTES as usize + 1]).unwrap();
+        for file in ["../secret.md", "missing.md", "x.png", "", "big.txt"] {
+            let api = refusal_text(read_doc(&dir, file).await.unwrap_err()).await;
+            for action in ["read", "cite"] {
+                let (why, err) = tool_in(&dir, json!({"action": action, "file": file, "quote": "the secret words"})).await;
+                assert_eq!((why.as_str(), err), (api.as_str(), true), "{action} {file:?}");
+            }
+        }
+        assert_eq!(refusal_text(read_doc(&dir, "../secret.md").await.unwrap_err()).await, "file must be a document's own name in the space's docs folder (no folders, no ..)");
+        let (why, err) = tool_in(&dir, json!({"action": "write", "file": "faq.md"})).await;
+        assert!(err && why.contains("list, read or cite"), "{why}");
+        // A space without a docs folder lists nothing, and reading says why
+        let none = tempfile::tempdir().unwrap();
+        assert_eq!(tool_in(&none.path().join("docs"), json!({"action": "list"})).await, ("This space has no documents.".into(), false));
+        let (why, err) = tool_in(&none.path().join("docs"), json!({"action": "read", "file": "faq.md"})).await;
+        assert_eq!((why.as_str(), err), ("this space has no documents (no docs folder)", true));
+    }
+
+    #[test]
+    fn a_long_read_is_cut_and_says_so() {
+        let text = "é".repeat(READ_CHARS + 5);
+        let cut = cut_chars(text, READ_CHARS);
+        assert!(cut.ends_with("[… cut: 5 more characters; for a PDF, read one page at a time with page]"), "{}", &cut[cut.len() - 80..]);
+        assert_eq!(cut_chars("short".into(), READ_CHARS), "short");
     }
 
     #[test]
@@ -1085,6 +1317,11 @@ mod tests {
 
         /// A bot's turn token in #general of the default space.
         async fn bot_token(e: &Env) -> String {
+            bot_token_on(e, false).await
+        }
+
+        /// As [`bot_token`]; `api`: the turn runs on an API engine (no shell, folder tools offered, #715).
+        async fn bot_token_on(e: &Env, api: bool) -> String {
             use crate::server::continuity::{SelfScope, TurnOrigin};
             let space = SpaceId::default_space();
             let new = crate::db::models::NewKwant {
@@ -1105,16 +1342,21 @@ mod tests {
                 turn_id: Some("t-docs".into()),
                 ..Default::default()
             };
+            scope.folder_tools.store(api, std::sync::atomic::Ordering::Relaxed);
             crate::server::mcp_runtime::prepare_turn_with_self(&e.state, &bot, Some("t-docs".into()), None, Some(scope)).await.unwrap().1
         }
 
         async fn call(e: &Env, method: &str, uri: &str, bearer: &str, body: Vec<u8>) -> (StatusCode, Value) {
-            let req = Request::builder()
-                .method(method)
-                .uri(uri)
-                .header("authorization", format!("Bearer {bearer}"))
-                .body(Body::from(body))
-                .unwrap();
+            send(e, Request::builder().method(method).uri(uri), bearer, body).await
+        }
+
+        /// A JSON body (cite): uploads send raw bytes through `call`, without a content-type.
+        async fn call_json(e: &Env, method: &str, uri: &str, bearer: &str, body: Vec<u8>) -> (StatusCode, Value) {
+            send(e, Request::builder().method(method).uri(uri).header("content-type", "application/json"), bearer, body).await
+        }
+
+        async fn send(e: &Env, req: axum::http::request::Builder, bearer: &str, body: Vec<u8>) -> (StatusCode, Value) {
+            let req = req.header("authorization", format!("Bearer {bearer}")).body(Body::from(body)).unwrap();
             let resp = e.app.clone().oneshot(req).await.unwrap();
             let status = resp.status();
             let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -1276,6 +1518,60 @@ mod tests {
             // No docs folder at all: 404
             let e = setup().await;
             assert_eq!(call(&e, "DELETE", &format!("{BASE}/faq.md"), &person(&e), Vec::new()).await.0, StatusCode::NOT_FOUND);
+        }
+
+        /// One call to the turn's own tools, as an engine makes it: `(text, is_error)`.
+        async fn self_tool(e: &Env, bearer: &str, name: &str, args: Value) -> (String, bool) {
+            let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+            let req = Request::builder()
+                .method("POST")
+                .uri("/api/mcp/self")
+                .header("authorization", format!("Bearer {bearer}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let resp = e.app.clone().oneshot(req).await.unwrap();
+            let v: Value = serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+            (v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string(), v["result"]["isError"].as_bool().unwrap_or(true))
+        }
+
+        /// The acceptance path: a chat-only API bot in a New conversation (no attachment in this
+        /// chat) answers "what does the bun cost?" from the space's CSV, with a cite it can link.
+        #[tokio::test]
+        async fn an_api_bot_without_a_shell_finds_and_cites_a_csv_price_through_its_tool() {
+            let e = setup().await;
+            let (s, v) = add(&e, "prices.csv", b"item,price_eur\nbun,2.40\ncroissant,1.90\n").await;
+            assert_eq!(s, StatusCode::CREATED, "{v}");
+            let bot = bot_token_on(&e, true).await;
+            let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+            let req = Request::builder()
+                .method("POST")
+                .uri("/api/mcp/self")
+                .header("authorization", format!("Bearer {bot}"))
+                .header("content-type", "application/json")
+                .body(Body::from(list.to_string()))
+                .unwrap();
+            let v: Value = serde_json::from_slice(&to_bytes(e.app.clone().oneshot(req).await.unwrap().into_body(), usize::MAX).await.unwrap()).unwrap();
+            let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+            assert!(names.contains(&TOOL) && names.contains(&"read_file"), "{names:?}");
+            assert_eq!(self_tool(&e, &bot, "list_attachments", json!({})).await.0, "No files in this chat.");
+            let (listed, err) = self_tool(&e, &bot, TOOL, json!({"action": "list"})).await;
+            assert_eq!((listed.as_str(), err), ("- prices.csv (39 bytes)", false));
+            let (read, _) = self_tool(&e, &bot, TOOL, json!({"action": "read", "file": "prices.csv"})).await;
+            assert!(read.contains("bun,2.40"), "{read}");
+            let (cited, err) = self_tool(&e, &bot, TOOL, json!({"action": "cite", "file": "prices.csv", "quote": "bun,2.40"})).await;
+            assert!(!err, "{cited}");
+            let c: Value = serde_json::from_str(&cited).unwrap();
+            assert_eq!(c["url"], "kwant-doc://spc_default/prices.csv");
+            // The same cite through the API answers the same
+            let (s, api) = call_json(&e, "POST", &format!("{BASE}/cite"), &bot, br#"{"file":"prices.csv","quote":"bun,2.40"}"#.to_vec()).await;
+            assert_eq!((s, &api), (StatusCode::OK, &c));
+            // Only the turn's own space: an argument naming another space or a path changes nothing
+            let (why, err) = self_tool(&e, &bot, TOOL, json!({"action": "read", "file": "../../secret.md", "space": "spc_other"})).await;
+            assert_eq!((why.as_str(), err), ("file must be a document's own name in the space's docs folder (no folders, no ..)", true));
+            // Read-only: the folder holds exactly what the person added
+            let names: Vec<String> = std::fs::read_dir(docs(&e)).unwrap().map(|d| d.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            assert_eq!(names, ["prices.csv"]);
         }
 
         #[tokio::test]

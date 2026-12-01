@@ -297,6 +297,12 @@ pub struct Pocket {
     /// booking times; never a guest's words, a PIN or a key. Absent on the wire when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desk: Option<serde_json::Value>,
+    /// queue-card-in-chat: a take-a-number queue's card (frontend `validQueue`), on kit `queue` only
+    /// and only there: what `GET /api/pockets/:code` gives the card (the kit's host view, its own
+    /// `join` and `ended_at`). Numbers, counts and the first names the host view shows; never a
+    /// guest's id, key or token. Absent on the wire when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<serde_json::Value>,
     /// party-card-and-results: an RSVP, sign-up or vote's card (frontend `validGather`), on kit
     /// `gather` only and only there: the kit's host view (title and expires_at included) plus its
     /// own `join` while open. First names, answers and counts; never a ballot. Absent when none.
@@ -307,6 +313,12 @@ pub struct Pocket {
     /// id or a file size. Absent on the wire when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall: Option<serde_json::Value>,
+    /// trip-split-kit: a Split costs trip's card (frontend `validSplit`, Pixel), on kit `split`
+    /// only and only there: the kit's host view (members with balances, costs, the settle-up list,
+    /// payments), its `summary` and its own `join` while open. First names, what each cost was for
+    /// and amounts in cents; never a guest's player id, key, token or PIN. Absent when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

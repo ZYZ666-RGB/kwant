@@ -714,7 +714,12 @@ async fn a_call_that_ships_or_runs_is_sent_without_allow_once() {
     let mut seen = Vec::new();
     for (name, d, why) in floor_refused() {
         // One at a time; rows that share a tool name are told apart by the messages already seen
-        let tool = format!("<code>{}</code>", d["tool"].as_str().unwrap());
+        // A tool kwant's verb table knows is named in words (telegram-approval-words)
+        let tool = match d["tool"].as_str().unwrap() {
+            "create_or_update_file" => "wants to change a file on GitHub.".to_string(),
+            "push_files" => "wants to push files on GitHub.".to_string(),
+            t => format!("<code>{t}</code>"),
+        };
         let (id, _rx) = approval(&env, d).await;
         let sent = tg.wait_send(&bot, |c| c.text().contains(&tool) && c.body.get("__sent_id").is_some() && !seen.contains(&c.message_id())).await;
         seen.push(sent.message_id());
@@ -1631,10 +1636,27 @@ async fn an_approval_says_what_the_tool_does_and_never_its_arguments() {
     let bash = tg.wait_send(&bot, |c| c.text().starts_with("<b>Concierge</b>")).await;
     assert_eq!(first_line(bash.text()), "<b>Concierge</b> wants to run a command.", "{}", bash.text());
 
-    // An MCP tool: the tool and its server, as before
+    // An MCP tool kwant's verb table knows reads as the card and the push say it, the server in
+    // words (telegram-approval-words; it was `<code>create_issue</code> on <code>github</code>`)
     let (_, _m) = approval(&env, json!({"source": "mcp", "server": "github", "tool": "create_issue", "arguments": {"description": "ISSUE-BODY-80"}, "kwant_name": "Concierge"})).await;
-    let mcp = tg.wait_send(&bot, |c| c.text().contains("create_issue")).await;
-    assert_eq!(first_line(mcp.text()), "<b>Concierge</b> wants to use <code>create_issue</code> on <code>github</code>.", "{}", mcp.text());
+    let mcp = tg.wait_send(&bot, |c| c.text().contains("open an issue")).await;
+    assert_eq!(first_line(mcp.text()), "<b>Concierge</b> wants to open an issue on GitHub.", "{}", mcp.text());
+
+    // kwant's own browser: the browser, never `browser_act`, `kwnt_tools`, the label or the page
+    let click = json!({"action": "click_text", "text": "CLICK-LABEL-80", "url": "https://shop.example/checkout-80"});
+    let (_, _k) = approval(&env, json!({"source": "mcp", "server": "kwnt_tools", "tool": "browser_act", "arguments": click, "kwant_name": "Browser"})).await;
+    let kwnt = tg.wait_send(&bot, |c| c.text().starts_with("<b>Browser</b>")).await;
+    assert_eq!(first_line(kwnt.text()), "<b>Browser</b> wants to use the browser.", "{}", kwnt.text());
+
+    // A known third-party verb names its place in words
+    let (_, _sl) = approval(&env, json!({"source": "mcp", "server": "slack", "tool": "send_message", "arguments": {"text": "SLACK-TEXT-80"}, "kwant_name": "Concierge"})).await;
+    let slack = tg.wait_send(&bot, |c| c.text().contains("on Slack")).await;
+    assert_eq!(first_line(slack.text()), "<b>Concierge</b> wants to send a message on Slack.", "{}", slack.text());
+
+    // An MCP tool kwant has no words for: the tool and its server, as before
+    let (_, _u) = approval(&env, json!({"source": "mcp", "server": "files", "tool": "lookup_invoice", "arguments": {"q": "LOOKUP-ARG-80"}, "kwant_name": "Concierge"})).await;
+    let unknown = tg.wait_send(&bot, |c| c.text().contains("lookup_invoice")).await;
+    assert_eq!(first_line(unknown.text()), "<b>Concierge</b> wants to use <code>lookup_invoice</code> on <code>files</code>.", "{}", unknown.text());
 
     // A built-in kwant has no words for keeps its name
     let (_, _f) = approval(&env, json!({"source": "claude_builtin", "tool": "Foo", "arguments": {"description": "Do the foo"}, "kwant_name": "Concierge"})).await;
@@ -1650,7 +1672,10 @@ async fn an_approval_says_what_the_tool_does_and_never_its_arguments() {
     // Nothing the bot typed went to Telegram, on any call
     for c in tg.calls(&bot) {
         let body = c.body.to_string();
-        for typed in ["overdue-invoice", "Acme billing", "send_reminder", "billing@acme", "ISSUE-BODY-80", "Do the foo"] {
+        for typed in [
+            "overdue-invoice", "Acme billing", "send_reminder", "billing@acme", "ISSUE-BODY-80", "Do the foo", "CLICK-LABEL-80",
+            "shop.example", "checkout-80", "browser_act", "kwnt_tools", "SLACK-TEXT-80", "LOOKUP-ARG-80",
+        ] {
             assert!(!body.contains(typed), "{typed} reached Telegram: {body}");
         }
     }

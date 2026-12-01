@@ -1,11 +1,11 @@
 {
-  "clip-handoff": "0.9.58",
-  "clip-approval": "0.9.58",
-  "clip-v090-point-at-it": "0.9.58",
-  "clip-spaces-routine": "0.9.58",
-  "clip-v090-review-inbox": "0.9.58",
-  "clip-v69-pill": "0.9.58",
-  "clip-v611-react": "0.9.58",
-  "clip-new-bot": "0.9.58",
+  "clip-handoff": "0.10.0",
+  "clip-approval": "0.10.0",
+  "clip-v090-point-at-it": "0.10.0",
+  "clip-spaces-routine": "0.10.0",
+  "clip-v090-review-inbox": "0.10.0",
+  "clip-v69-pill": "0.10.0",
+  "clip-v611-react": "0.10.0",
+  "clip-new-bot": "0.10.0",
   "reel": "0.9.9"
 }

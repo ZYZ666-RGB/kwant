@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "kwant",
+  "name": "kwant default",
+  "best_for": "Quick changes and small teams. A short plan, then build.",
+  "roles": [
+    { "role_id": "lead", "label": "Lead", "preset_hint": "lead" },
+    { "role_id": "dev", "label": "Developer", "preset_hint": ["frontend", "backend"] },
+    { "role_id": "qa", "label": "QA", "preset_hint": "qa" }
+  ],
+  "stages": [
+    { "id": "plan", "label": "Plan", "role_id": "lead", "artifact_path": null, "text_file": "stages/plan.md", "reads": [], "gate": "person" },
+    { "id": "build", "label": "Build", "role_id": "dev", "artifact_path": null, "text_file": "stages/build.md", "reads": [], "gate": "auto" }
+  ],
+  "tracks": { "all": ["plan", "build"], "fewer": null },
+  "detect": [],
+  "files_line": "Writes no extra files. The plan stays in the chat.",
+  "source": null,
+  "cost_line": "the baseline",
+  "available": true
+}

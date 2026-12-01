@@ -21,6 +21,7 @@ import { useEscapeLayer } from '../escape';
 import { BrowserSites, FieldErrorKey, SITE_LIMITS, changedSites, fieldError, sitesOf, sitesSummary } from '../browserSites';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { avatarForJob, hasCustomMoreOptions } from '../newBotForm';
+import { mentionHandle } from '../mentionHandle';
 
 export type EditTab = 'profile' | 'memory' | 'skills' | 'routines' | 'usage';
 const EDIT_TABS: Array<{ id: EditTab; label: string; Icon: typeof Brain }> = [
@@ -277,8 +278,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    if (/[\s@]/.test(name.trim())) {
-      setError('Name cannot contain spaces or @ — teammates @mention it.');
+    if (name.includes('@')) {
+      setError('Name cannot contain @ — teammates @mention it.');
       return;
     }
 
@@ -288,7 +289,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
     playSfx('click');
 
     const err = await onSubmit({
-      name: name.trim(),
+      name: name.trim().split(/\s+/).join(' '),
       title: title.trim() || 'AI Specialist',
       persona_prompt: prompt.trim() || 'You are an intelligent AI specialist ready to collaborate.',
       soul: soul.trim(),
@@ -446,6 +447,11 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                 Change
               </button>
             </div>
+            {/\S\s+\S/.test(name.trim()) && (
+              <p className="mt-1 text-[11px] text-zinc-400" data-name-handle>
+                Teammates @mention it as @{mentionHandle(name)}.
+              </p>
+            )}
           </div>
 
           <div>

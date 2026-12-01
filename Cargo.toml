@@ -1,6 +1,6 @@
 [package]
 name = "kwnt"
-version = "0.9.60"
+version = "0.10.3"
 edition = "2021"
 description = "A self-hosted team of AI bots: spaces, multiple accounts, handoffs, approvals and routines, in one binary"
 license = "AGPL-3.0-only"
@@ -91,6 +91,10 @@ test-seams = []
 # Package-manager builds (Homebrew: `std_cargo_args(features: "no-update-check")`): the server never
 # looks for a new kwant release, exactly as with KWNT_UPDATE_CHECK=off. The package manager updates it.
 no-update-check = []
+
+[build-dependencies]
+# build.rs reads the kwant manual's features registry and What's new files (kwant_help)
+serde_json = "1.0"
 
 [dev-dependencies]
 tempfile = "3"

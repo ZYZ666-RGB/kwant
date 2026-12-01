@@ -2,6 +2,7 @@
 // already has: no new requests. Pure, so tests can check the words.
 
 import { DESK_GUEST_SOURCE } from './deskThread';
+import { mentionHandle } from './mentionHandle';
 
 export interface HomeBot {
   id: string;
@@ -155,7 +156,7 @@ export function answerTarget(opts: {
     if (hit) return { kind: 'mention', label: `@${hit}`, detail: `@${hit} will answer, because you mentioned them.` };
   }
   if (opts.kind === 'bot') {
-    return { kind: 'bot', label: `@${opts.botName ?? 'bot'}`, detail: `${opts.botName ?? 'This bot'} answers in this chat.` };
+    return { kind: 'bot', label: `@${opts.botName ? mentionHandle(opts.botName) : 'bot'}`, detail: `${opts.botName ?? 'This bot'} answers in this chat.` };
   }
   if (opts.kind === 'general') {
     return { kind: 'laya', label: 'Best fit', detail: 'The best bot for each message answers. Type @ and a name to choose one yourself.' };

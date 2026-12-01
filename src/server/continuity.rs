@@ -10,7 +10,7 @@ use crate::db::continuity::{
     self as store, Memory, MemoryError, SearchFilter, SearchHit, MAX_INSTRUCTIONS_CHARS,
     MAX_SEARCH_LIMIT,
 };
-use crate::db::models::{Channel, Kwant, McpServer, Team};
+use crate::db::models::{Channel, Kwant, McpServer};
 use crate::drivers::events::RuntimeEvent;
 use crate::mcp::{ToolApprovalRequest, ToolApprover};
 use async_trait::async_trait;
@@ -176,6 +176,8 @@ pub async fn prompt_block_memories(
             - `page_source` reads a public page's HTML source: the <head> (title, meta description, canonical, robots, \
             hreflang, Open Graph), headings, image alt text, links and structured data, none of which WebFetch or the browser \
             shows. It never needs the user's approval.\n\
+            - For any \"how do I…\", \"can kwant…\" or \"what's new\" question about kwant itself, ask `kwant_help` first and answer only \
+            from what it returns, with its path and link; when it finds nothing, say its `say` line instead of guessing.\n\
             - When a tool fails in a way the next bot would hit too, or you find the trick that makes it work, or you needed \
             a tool you don't have, `note_tool` writes it down once (kind broke, tip or missing). Notes are hints for other bots, \
             checked by the person; never note secrets, and don't note one-off typos.\n\
@@ -230,6 +232,10 @@ pub async fn prompt_block_memories(
             one line for the option you picked, at most one per reply, in a block the person sees as a chip with Change: [DECISIONS] then `question: … | options: A; B; C | picked: B | why: …` then [/DECISIONS]."
         ));
         out.push_str(&super::hires::prompt_block(state, &crate::db::spaces::SpaceId::new(&kwant.space_id)).await);
+        // pocket-apps-known: which pocket apps exist and which are off, while any kit is on
+        if let Some(note) = crate::pocket::bots_note_now(&state.db).await {
+            out.push_str(&note);
+        }
     }
     out.push_str(&super::decide::prompt_block(state, &crate::db::spaces::SpaceId::new(&kwant.space_id)).await);
     out
@@ -492,6 +498,10 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     "hire_status",
     "list_attachments",
     "read_attachment",
+    // Paid only through the space's own OpenAI key, capped per video and per day
+    super::watch_video::TOOL,
+    super::space_docs::TOOL,
+    super::kwant_help::TOOL,
     super::bot_files::READ_FILE,
     super::bot_files::LIST_DIR,
     "mcp_search",
@@ -537,6 +547,8 @@ impl ToolApprover for SelfToolsApprover {
             || READ_ONLY_SELF_TOOLS.contains(&req.tool.as_str())
             // P5: a note changes nothing outside kwant and the person checks every one
             || req.tool == super::tool_notes::TOOL
+            // bot-drops-idea: a note in the Idea jar only waits there; the person decides with Do it / Not now
+            || req.tool == super::idea_drop::TOOL
             // A goal proposal only writes a draft; the person approves it on the board (30x)
             || req.tool == super::goals::tool::TOOL
             // pa14b: the best-30 proposal only waits for the host, who shows it or not
@@ -643,6 +655,12 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.push(super::desk_tool::tool());
         }
     }
+    // queue-create-tool: the take-a-number queue's one tool, behind the same switch (on, or naming `queue`)
+    if super::queue_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::queue_tool::tool());
+        }
+    }
     // pa12-V1: "Make your own", path (a) remix, only while L1's switch lets `made` through
     if super::pocket_make_tool::enabled(state).await {
         if let Some(list) = tools.as_array_mut() {
@@ -660,10 +678,22 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.push(super::wall_tool::tool());
         }
     }
+    // trip-split-kit: Split costs, behind the switch (on, or naming `split`)
+    if super::split_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::split_tool::tool());
+        }
+    }
     // pa14b: a wall's two pick tools, only while this bot picks a wall's best 30
     if crate::pocket::wall_pick::picking_bot(state, &scope.kwant_id) {
         if let Some(list) = tools.as_array_mut() {
             list.extend(crate::pocket::wall_pick::tools());
+        }
+    }
+    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool
+    if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::bot_actions::plan_tool());
         }
     }
     if super::missions::foundry::enabled(state).await && matches!(state.db.drafting_run_of(&scope.kwant_id).await, Ok(Some(_))) {
@@ -702,6 +732,12 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
             list.push(super::desk_tool::tool());
         }
     }
+    // queue-create-tool: the take-a-number queue's one tool, behind the same switch (on, or naming `queue`)
+    if super::queue_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::queue_tool::tool());
+        }
+    }
     // pa12-V1: "Make your own", path (a) remix, only while L1's switch lets `made` through
     if super::pocket_make_tool::enabled(state).await {
         if let Some(list) = tools.as_array_mut() {
@@ -719,9 +755,21 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
             list.push(super::wall_tool::tool());
         }
     }
+    // trip-split-kit: Split costs, behind the switch (on, or naming `split`)
+    if super::split_tool::enabled(state).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::split_tool::tool());
+        }
+    }
     if crate::pocket::wall_pick::picking_bot(state, &scope.kwant_id) {
         if let Some(list) = tools.as_array_mut() {
             list.extend(crate::pocket::wall_pick::tools());
+        }
+    }
+    // kg3a: plans, only for the space's guide bot (kg4 names it); no other bot sees the tool
+    if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::bot_actions::plan_tool());
         }
     }
     tools.as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()).unwrap_or_default()
@@ -731,6 +779,8 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
 fn tool_list(scope: &SelfScope, board: bool, notes: bool) -> Value {
     let mut tools = memory_tools();
     if let Some(list) = tools.as_array_mut() {
+        // bot-drops-idea: a note in the person's Idea jar, then carry on
+        list.push(super::idea_drop::tool());
         if board {
             list.extend(super::missions::tools::tools());
             list.push(super::missions::flight_school::tool());
@@ -741,6 +791,8 @@ fn tool_list(scope: &SelfScope, board: bool, notes: bool) -> Value {
         list.extend(super::smart_results::present_result_tools());
         list.extend(super::mcp_suggest::tools());
         list.extend(super::page_source::tools());
+        // kwant-help (kg2): every bot can ask the built-in kwant manual
+        list.push(super::kwant_help::tool());
         if scope.offers_folder_tools() {
             list.extend(super::bot_files::tools());
         }
@@ -758,6 +810,8 @@ fn tool_list(scope: &SelfScope, board: bool, notes: bool) -> Value {
         if scope.origin.is_some() {
             list.extend(delegation_tools());
             list.extend(super::attachments::tools());
+            list.push(super::watch_video::tool());
+            list.push(super::space_docs::tool());
             list.extend(super::connection_suggest::tools());
             if scope.cancel.is_some() {
                 list.extend(super::questions::tools());
@@ -1429,6 +1483,8 @@ pub async fn self_endpoint(
             }
             let (content, is_error) = if name == "read_attachment" && scope.origin.is_some() {
                 super::attachments::tool_read(&state, &scope, args).await
+            } else if name == super::watch_video::TOOL && scope.origin.is_some() {
+                super::watch_video::tool_call(&state, &scope, args).await
             } else if name == BROWSER_SCREENSHOT {
                 browser_screenshot_tool(&state, &scope, args).await
             } else if crate::pocket::wall_pick::handles(name) {
@@ -1615,6 +1671,8 @@ async fn call_tool(
         "mcp_search" => super::mcp_suggest::tool_search(state, scope, args).await,
         "mcp_suggest" => super::mcp_suggest::tool_suggest(state, scope, args).await,
         super::page_source::TOOL => super::page_source::tool_call(state, scope, args).await,
+        super::kwant_help::TOOL => super::kwant_help::tool_call(state, scope, args).await,
+        super::idea_drop::TOOL => super::idea_drop::call(state, scope, args).await,
         super::tool_notes::TOOL => super::tool_notes::call(state, scope, args).await,
         n if super::missions::truth_ledger::handles(n) => super::missions::truth_ledger::call(state, scope, n, args).await,
         super::connection_suggest::TOOL if scope.origin.is_some() => super::connection_suggest::tool_call(state, scope, args).await,
@@ -1622,9 +1680,11 @@ async fn call_tool(
         n if super::quizmaster_tools::handles(n) => super::quizmaster_tools::call(state, scope, n, args).await,
         n if super::santa_tool::handles(n) => super::santa_tool::call(state, scope, args).await,
         n if super::desk_tool::handles(n) => super::desk_tool::call(state, scope, args).await,
+        n if super::queue_tool::handles(n) => super::queue_tool::call(state, scope, args).await,
         n if super::pocket_make_tool::handles(n) => super::pocket_make_tool::call(state, scope, args).await,
         n if super::gather_tool::handles(n) => super::gather_tool::call(state, scope, args).await,
         n if super::wall_tool::handles(n) => super::wall_tool::call(state, scope, args).await,
+        n if super::split_tool::handles(n) => super::split_tool::call(state, scope, args).await,
         n if super::smart_results::present_result_handles(n) => super::smart_results::present_result_call(state, scope, n, args).await,
         n if super::hires::handles(n) => super::hires::call(state, scope, n, args).await,
         n if super::missions::tools::handles(n) => super::missions::tools::call(state, scope, n, args).await,
@@ -1632,6 +1692,7 @@ async fn call_tool(
         "tier_status" => super::missions::flight_school::call_tool(state, &scope.kwant_id, args).await,
         "tier_propose" => super::missions::flight_school::call_propose(state, scope, args).await,
         "list_attachments" if scope.origin.is_some() => super::attachments::tool_list(state, scope).await,
+        super::space_docs::TOOL if scope.origin.is_some() => super::space_docs::tool_call(state, scope, args).await,
         "share_file" if scope.origin.is_some() => super::attachments::tool_share(state, scope, args).await,
         "delegate" => super::delegation::tool_delegate(state, scope, args).await,
         "delegation_status" => super::delegation::tool_status(state, scope, args).await,
@@ -1674,7 +1735,10 @@ pub async fn patch_team(
         }
     }
     match state.db.get_team(&id).await {
-        Ok(Some(team)) => Json::<Team>(team).into_response(),
+        Ok(Some(team)) => match super::frameworks::view(&state, team).await {
+            Ok(v) => Json(v).into_response(),
+            Err(r) => r,
+        },
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(_) => internal(),
     }
@@ -2635,19 +2699,98 @@ async fn notification_for(state: &AppState, event: &RuntimeEvent) -> Option<Noti
 }
 
 /// An approval's push body (33g): what the tool does in plain words ("Concierge wants to run a
-/// command"), then the bot's own one-line description of the call when it gave one; else where to
-/// answer. The push is encrypted to the person's own device, so the description may go there (keys
-/// masked, one line, 120 characters); Telegram never gets it (see `telegram::bridge::on_approval`).
-/// An MCP tool, or a built-in kwant has no words for, is named as before.
+/// command"), then why the call counts as a payment, in the in-app card's own words ("This looks
+/// like a payment: …", or "This uses your Picsart credits."); else the bot's own one-line
+/// description of a built-in's call; else where to answer. A payment comes before the bot's
+/// description, so the bot's claim never hides kwant's flag.
+///
+/// An MCP tool, or a built-in kwant has no words for, reads as the in-app card says it
+/// (`tool_words::wants_to`), never as its `mcp__` name, and a click by label with kwant's own
+/// browser names its button: "Writer wants to click “Pay €60”. This looks like a payment: a “pay”
+/// button." The push is encrypted to the person's own device, so the description, a button's
+/// label and the payment reason may go there (keys masked, one line, clipped); Telegram never
+/// gets them (see `telegram::bridge::on_approval`).
 fn approval_body(name: &str, tool_name: &str, details: &serde_json::Value) -> String {
-    let action = match super::tool_words::action(tool_name, details["server"].as_str(), details["source"].as_str()) {
+    let server = details["server"].as_str();
+    let action = match super::tool_words::action(tool_name, server, details["source"].as_str()) {
         Some(plain) => plain.to_string(),
-        None => format!("use {}", clip(tool_name, 80)),
+        None => match kwnt_click(tool_name, details) {
+            Some(click) => click,
+            // 33u: an MCP card with no server isn't one of claude's built-ins, whatever its name
+            None if details["source"].as_str() == Some("mcp")
+                && !server.is_some_and(|s| !s.trim().is_empty())
+                && !tool_name.starts_with("mcp__") =>
+            {
+                format!("use {}", clip(tool_name, 80))
+            }
+            None => super::tool_words::wants_to(tool_name, server),
+        },
     };
+    if let Some(payment) = payment_words(details) {
+        return format!("{name} wants to {action}. {payment}");
+    }
     match bot_description(details) {
         Some(said) => format!("{name} wants to {action}: {said}"),
         None => format!("{name} wants to {action}. Open kwant to allow or deny it."),
     }
+}
+
+/// `click “{label}”` for a click by label with kwant's own `browser_act`, the label masked and
+/// clipped to 60. The target is read the way the browser reads it (`ClickTarget::from_args`): a
+/// `ref` wins over `text`, and a text that is a whole line copied from the clickable list
+/// (`[3] button "Add to cart"`) is that ref. A click by ref holds only a number, so it is `None`
+/// (it reads as "use the browser"), as is another tool or action.
+fn kwnt_click(tool_name: &str, details: &serde_json::Value) -> Option<String> {
+    use crate::sandbox::browser::ClickTarget;
+    if details["server"].as_str() != Some(crate::mcp::SELF_SERVER_NAME) {
+        return None;
+    }
+    let tool = details["tool"].as_str().unwrap_or(tool_name);
+    let tool = tool.strip_prefix("mcp__kwnt_tools__").unwrap_or(tool);
+    let args = &details["arguments"];
+    if tool != BROWSER_ACT || !matches!(args["action"].as_str(), Some("click" | "click_text")) {
+        return None;
+    }
+    let ClickTarget::Text(text) = ClickTarget::from_args(args)? else {
+        return None;
+    };
+    let label = clip(&super::missions::autofix::redact(&text), 60);
+    (!label.is_empty()).then(|| format!("click “{label}”"))
+}
+
+/// Why the call counts as a payment, in the in-app card's words: "This uses your {credits}
+/// credits." for an app that bills the person's own credits (`details.credits`, never the raw
+/// reason, which names the tool), else "This looks like a payment: {reason}." with kwant's reason
+/// (`details.payment_reason`, which can hold the checkout page's host and path and a label from
+/// the page) masked, its straight quotes made curly, one line, clipped to 120. A clipped reason
+/// ends with "…" and gets no ".".
+fn payment_words(details: &serde_json::Value) -> Option<String> {
+    let why = clip(&curly_quotes(&super::missions::autofix::redact(details["payment_reason"].as_str()?)), 120);
+    if why.is_empty() {
+        return None;
+    }
+    let credits = details["credits"].as_str().map(|c| clip(c, 40)).filter(|c| !c.is_empty());
+    if let Some(credits) = credits {
+        return Some(format!("This uses your {credits} credits."));
+    }
+    let stop = if why.ends_with(['…', '.', '!', '?']) { "" } else { "." };
+    Some(format!("This looks like a payment: {why}{stop}"))
+}
+
+/// Each pair of straight double quotes as curly ones (`a "pay" button` → `a “pay” button`), so the
+/// reason matches the curly quotes around the label. An unpaired last quote stays as it is.
+fn curly_quotes(text: &str) -> String {
+    let pairs = text.matches('"').count() / 2 * 2;
+    let mut seen = 0;
+    text.chars()
+        .map(|c| match c {
+            '"' if seen < pairs => {
+                seen += 1;
+                if seen % 2 == 1 { '“' } else { '”' }
+            }
+            c => c,
+        })
+        .collect()
 }
 
 /// The bot's own one-line description of a call to one of claude's built-in tools (Bash's
@@ -2681,6 +2824,161 @@ fn place_of_chat(chat: Option<&serde_json::Value>) -> (Option<String>, Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// approval-push-says-the-click (Mira's phone-day pass, fix #1): the lock screen says what a
+    /// kwant browser click presses and why it counts as a payment, and an MCP tool reads as the
+    /// in-app card says it, never as its `mcp__` name. Built-ins read as before (33g).
+    #[test]
+    fn an_approval_push_says_the_click_and_never_the_mcp_name() {
+        use serde_json::json;
+        let open = ". Open kwant to allow or deny it.";
+        let kwnt = |tool: &str, arguments: serde_json::Value| {
+            json!({"source": "mcp", "server": "kwnt_tools", "tool": tool, "arguments": arguments, "kwant_id": "k1", "kwant_name": "Writer"})
+        };
+        let body = |tool: &str, details: &serde_json::Value| approval_body("Writer", tool, details);
+
+        // kwant's own click by label: the button's words
+        let hold = kwnt("browser_act", json!({"action": "click_text", "text": "Hold Dec 12 for 14 (free)"}));
+        assert_eq!(body("mcp__kwnt_tools__browser_act", &hold), format!("Writer wants to click “Hold Dec 12 for 14 (free)”{open}"));
+        let click = kwnt("browser_act", json!({"action": "click", "text": "Book now"}));
+        assert_eq!(body("mcp__kwnt_tools__browser_act", &click), format!("Writer wants to click “Book now”{open}"));
+
+        // ... and, in the card's own words, that it looks like a payment (Mira's C1 table, C3 quotes)
+        let mut paying = hold.clone();
+        paying["payment_reason"] = json!("a click on a checkout page (127.0.0.1/vila-zlatica/checkout)");
+        assert_eq!(
+            body("mcp__kwnt_tools__browser_act", &paying),
+            "Writer wants to click “Hold Dec 12 for 14 (free)”. This looks like a payment: a click on a checkout page (127.0.0.1/vila-zlatica/checkout)."
+        );
+        let mut priced = kwnt("browser_act", json!({"action": "click_text", "text": "Pay €60"}));
+        priced["payment_reason"] = json!("a \"pay\" button");
+        assert_eq!(body("mcp__kwnt_tools__browser_act", &priced), "Writer wants to click “Pay €60”. This looks like a payment: a “pay” button.");
+
+        // A click by ref has no label in the call; other actions aren't clicks: the card's words
+        let by_ref = kwnt("browser_act", json!({"action": "click", "ref": 12}));
+        assert_eq!(body("mcp__kwnt_tools__browser_act", &by_ref), format!("Writer wants to use the browser{open}"));
+        // QA F1: the target is what the browser clicks (`ClickTarget::from_args`): a ref wins over
+        // a text, a string ref counts, and a whole copied list line is that ref, so the bot's own
+        // text never names a different control
+        for (case, arguments) in [
+            ("ref + text", json!({"action": "click", "ref": 12, "text": "Cancel"})),
+            ("string ref", json!({"action": "click", "ref": "12", "text": "Cancel"})),
+            ("copied line", json!({"action": "click_text", "text": "[3] button \"Add to cart\""})),
+        ] {
+            let said = body("mcp__kwnt_tools__browser_act", &kwnt("browser_act", arguments));
+            assert_eq!(said, format!("Writer wants to use the browser{open}"), "{case}");
+        }
+        let blank = kwnt("browser_act", json!({"action": "click_text", "text": "  \n "}));
+        assert_eq!(body("mcp__kwnt_tools__browser_act", &blank), format!("Writer wants to use the browser{open}"));
+        let hover = kwnt("browser_act", json!({"action": "hover", "text": "Pay now"}));
+        assert_eq!(body("mcp__kwnt_tools__browser_act", &hover), format!("Writer wants to use the browser{open}"));
+        let mut card = kwnt("browser_act", json!({"action": "type", "ref": 5, "text": "4111 1111 1111 1111"}));
+        card["payment_reason"] = json!("typing what looks like a card number");
+        let typed = body("mcp__kwnt_tools__browser_act", &card);
+        assert_eq!(typed, "Writer wants to use the browser. This looks like a payment: typing what looks like a card number.");
+        assert!(!typed.contains("4111"), "typed text never reaches the push: {typed}");
+
+        // kwant's other tools
+        assert_eq!(body("mcp__kwnt_tools__browser_open", &kwnt("browser_open", json!({"url": "https://x"}))), format!("Writer wants to open a page{open}"));
+        assert_eq!(body("mcp__kwnt_tools__ask_user", &kwnt("ask_user", json!({}))), format!("Writer wants to ask you a question{open}"));
+        let other = body("mcp__kwnt_tools__memory_add", &kwnt("memory_add", json!({"text": "x"})));
+        assert_eq!(other, format!("Writer wants to use memory add (kwnt_tools){open}"));
+
+        // Another server's tools: the card's words, the arguments never
+        let mcp = |server: &str, tool: &str, arguments: serde_json::Value| {
+            json!({"source": "mcp", "server": server, "tool": tool, "arguments": arguments, "kwant_id": "k1", "kwant_name": "Writer"})
+        };
+        let slack = mcp("slack", "send_message", json!({"text": "SLACK-TEXT", "description": "SLACK-DESC"}));
+        assert_eq!(body("mcp__slack__send_message", &slack), format!("Writer wants to send a message on Slack{open}"));
+        let foo = mcp("srv", "foo_bar", json!({}));
+        assert_eq!(body("mcp__srv__foo_bar", &foo), format!("Writer wants to use foo bar (srv){open}"));
+        // A third-party server's own click tool is that server's: its `text` isn't kwant's label
+        let playwright = mcp("playwright", "browser_click", json!({"action": "click", "text": "PW-LABEL"}));
+        assert_eq!(body("mcp__playwright__browser_click", &playwright), format!("Writer wants to use the browser{open}"));
+        let mut stripe = mcp("stripe", "create_payment_link", json!({}));
+        stripe["payment_reason"] = json!("a payment tool on Stripe");
+        assert_eq!(
+            body("mcp__stripe__create_payment_link", &stripe),
+            "Writer wants to use create payment link (stripe). This looks like a payment: a payment tool on Stripe."
+        );
+        // 26h credits: the card's "This uses your … credits.", never the reason (it names the tool)
+        let mut picsart = mcp("picsart", "generate_image", json!({"prompt": "PROMPT"}));
+        picsart["payment_reason"] = json!("generate_image uses your Picsart credits");
+        picsart["credits"] = json!("Picsart");
+        let spends = body("mcp__picsart__generate_image", &picsart);
+        assert_eq!(spends, "Writer wants to use generate image (picsart). This uses your Picsart credits.");
+        assert!(!spends.contains("generate_image") && !spends.contains("PROMPT"), "{spends}");
+        // 33u: an MCP card named `Bash` with a blank server isn't claude's Bash
+        let mcp_bash = json!({"source": "mcp", "server": "", "tool": "Bash", "arguments": {}});
+        assert_eq!(body("Bash", &mcp_bash), format!("Writer wants to use Bash{open}"));
+        for (tool, details) in [("mcp__kwnt_tools__browser_act", &by_ref), ("mcp__slack__send_message", &slack), ("mcp__srv__foo_bar", &foo)] {
+            assert!(!body(tool, details).contains("mcp__"), "{tool}");
+        }
+
+        // Built-ins read as before (33g): the bot's line about the call first
+        let builtin = |tool: &str, arguments: serde_json::Value| {
+            json!({"source": "claude_builtin", "tool": tool, "arguments": arguments, "kwant_id": "k1", "kwant_name": "Writer"})
+        };
+        assert_eq!(body("Bash", &builtin("Bash", json!({"command": "ls"}))), format!("Writer wants to run a command{open}"));
+        assert_eq!(
+            body("Bash", &builtin("Bash", json!({"command": "ls", "description": "List the folder"}))),
+            "Writer wants to run a command: List the folder"
+        );
+        // C2: kwant's payment flag beats the bot's own description of the call
+        let mut invoice = builtin("Bash", json!({"command": "curl -X POST https://api.stripe.com/v1/invoices", "description": "Send the invoice"}));
+        invoice["payment_reason"] = json!("a request that writes to api.stripe.com, a payment service");
+        assert_eq!(
+            body("Bash", &invoice),
+            "Writer wants to run a command. This looks like a payment: a request that writes to api.stripe.com, a payment service."
+        );
+    }
+
+    /// approval-push-says-the-click: a long or odd label is one masked line of 60 characters, and
+    /// the payment reason one line of 120, so the push (clipped to 160 on the device) keeps the
+    /// button and the start of the reason.
+    #[test]
+    fn an_approval_push_clips_and_masks_the_button() {
+        use serde_json::json;
+        let kwnt = |text: &str| {
+            json!({"source": "mcp", "server": "kwnt_tools", "tool": "browser_act", "arguments": {"action": "click_text", "text": text}})
+        };
+        let long = "Résumé ü ".repeat(20);
+        let body = approval_body("Writer", "mcp__kwnt_tools__browser_act", &kwnt(&long));
+        let label = body.strip_prefix("Writer wants to click “").and_then(|b| b.split_once('”')).map(|(l, _)| l).unwrap_or_else(|| panic!("{body}"));
+        assert_eq!(label.chars().count(), 60, "{label}");
+        assert!(label.starts_with("Résumé ü Résumé") && label.ends_with('…'), "{label}");
+
+        let lines = approval_body("Writer", "mcp__kwnt_tools__browser_act", &kwnt("  Confirm\n   and\tpay  "));
+        assert_eq!(lines, "Writer wants to click “Confirm and pay”. Open kwant to allow or deny it.");
+
+        let keyed = approval_body("Writer", "mcp__kwnt_tools__browser_act", &kwnt("Use ghp_abcdefghijklmnop1234"));
+        assert!(!keyed.contains("ghp_abcdefghijklmnop1234"), "{keyed}");
+        assert_eq!(keyed, "Writer wants to click “Use [redacted]”. Open kwant to allow or deny it.");
+
+        // A clipped reason ends with "…" and gets no "."
+        let mut paying = kwnt("Hold");
+        paying["payment_reason"] = json!(format!("a click on a checkout page (shop.example.com/{})", "a/".repeat(80)));
+        let body = approval_body("Writer", "mcp__kwnt_tools__browser_act", &paying);
+        let why = body.strip_prefix("Writer wants to click “Hold”. This looks like a payment: ").unwrap_or_else(|| panic!("{body}"));
+        assert_eq!(why.chars().count(), 120, "{why}");
+        assert!(why.starts_with("a click on a checkout page (shop.example.com/") && why.ends_with('…'), "{why}");
+
+        // QA F2: the reason is masked like the label (a checkout session id in the page's path)
+        let mut session = kwnt("Hold");
+        session["payment_reason"] = json!("a click on a checkout page (shop.example/checkout/cs_live_a1b2c3d4e5f6g7h8i9j0k1)");
+        let body = approval_body("Writer", "mcp__kwnt_tools__browser_act", &session);
+        assert!(!body.contains("cs_live_a1b2c3d4e5f6g7h8i9j0k1"), "{body}");
+        assert_eq!(body, "Writer wants to click “Hold”. This looks like a payment: a click on a checkout page ([redacted]).");
+        let mut page_label = kwnt("Continue");
+        page_label["payment_reason"] = json!("\"Use ghp_abcdefghijklmnop1234\" on a page with card fields");
+        let body = approval_body("Writer", "mcp__kwnt_tools__browser_act", &page_label);
+        assert_eq!(body, "Writer wants to click “Continue”. This looks like a payment: “Use [redacted]” on a page with card fields.");
+
+        // C3: pairs of straight quotes turn curly; an unpaired last one stays
+        assert_eq!(curly_quotes("a \"pay\" or \"buy\" button"), "a “pay” or “buy” button");
+        assert_eq!(curly_quotes("\"Pay\" and 5\""), "“Pay” and 5\"");
+        assert_eq!(curly_quotes("no quotes"), "no quotes");
+    }
 
     #[test]
     fn the_notifier_remembers_a_bounded_set_of_cards() {

@@ -255,20 +255,24 @@ const DENY_THEN_FAIL = [...DENY, step('t2', 'failed', 'web_fetch', { detail: 'ex
 const KWNT_REFUSED = [step('t1', 'failed', 'Bash', { detail: CLI_DENIED })];
 const read = (steps) => o.parseActivityMeta({ activity: { steps, dropped: 0 } }).steps;
 
-test('28a: a plain Deny is not a failure: no outcome, no check line, plain Details', () => {
+// deny-row-stays: the Details toggle names the person's no ("you said no to 1 step"), still no check line.
+test('28a: a plain Deny is not a failure: no check line, Details says you said no', () => {
   for (const shape of [DENY, DENY_28B, [...DENY].reverse()]) {
     const steps = read(shape);
     assert.equal(steps.find((s) => s.id === 't1').status, 'declined');
     assert.equal(steps.find((s) => s.id === 't1').detail, SAID_NO);
-    assert.equal(o.replyOutcome(steps), null);
+    assert.deepEqual(o.replyOutcome(steps), { kind: 'denied', count: 1, stepId: 't1' });
     assert.equal(o.checkLine(o.replyOutcome(steps)), null);
-    assert.equal(o.detailsLabel(o.replyOutcome(steps)), 'Details');
+    assert.equal(o.detailsLabel(o.replyOutcome(steps)), 'Details · you said no to 1 step');
     const sum = o.activitySummary({ steps, dropped: 0 });
     assert.match(sum, /you said no to 1/);
     assert.doesNotMatch(sum, /failed/);
   }
-  // kwnt refused the call itself (no card): still a failure
-  assert.equal(o.replyOutcome(read(KWNT_REFUSED)).kind, 'failed');
+  // deny-row-stays (brief, fix 2): the denial's own words with no card in the reply count as the person's no too.
+  // Today's server never saves them on a failed step (no card -> "kwant blocked this; nothing ran", which stays
+  // failed); only older replies carry them, and there the person's Deny is by far the likelier cause.
+  assert.equal(o.replyOutcome(read(KWNT_REFUSED)).kind, 'denied');
+  assert.equal(o.replyOutcome([step('t1', 'failed', 'Bash', { detail: 'kwant blocked this; nothing ran' })]).kind, 'failed');
   // A real failure after the Deny still says so
   assert.deepEqual(o.replyOutcome(read(DENY_THEN_FAIL)), { kind: 'failed', stepId: 't2' });
 });
@@ -287,7 +291,8 @@ test('28a: ChatView after a Deny: no rose toggle, no check line; a real failure 
   }
   assert.match(part('m3'), /Details · a step failed/);
   assert.match(part('m3'), /data-reply-check="failed"/);
-  assert.match(part('m4'), /Details · a step failed/);
+  assert.match(part('m4'), /Details · you said no to 1 step/);
+  assert.doesNotMatch(part('m4'), /data-reply-check/);
   // Open, the tool row is a grey "You said no" in the person's words, not a rose "Failed"
   const open = ui.steps({ activity: { steps: read(DENY), dropped: 0 }, idBase: 'm1', defaultOpen: true });
   assert.match(open, /aria-label="You said no"/);

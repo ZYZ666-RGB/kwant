@@ -14,7 +14,14 @@ use chrono::{DateTime, Utc};
 /// keeps UTC and says so, so the line never claims a zone it didn't convert to.
 pub fn retry_line(at: DateTime<Utc>, now: DateTime<Utc>, tz: &str) -> String {
     let mins = (at - now).num_minutes().max(1);
-    let wait = if mins >= 90 { format!("about {} h", (mins + 30) / 60) } else { format!("about {mins} min") };
+    // From 48 h on, whole days (rounded) read better than "about 65 h"; the date names the exact time.
+    let wait = if mins >= 48 * 60 {
+        format!("about {} days", (mins + 720) / 1440)
+    } else if mins >= 90 {
+        format!("about {} h", (mins + 30) / 60)
+    } else {
+        format!("about {mins} min")
+    };
     let zone = Some(tz.trim()).filter(|t| !t.is_empty());
     let local = zone.and_then(|t| Some((crate::routines::now_in(t, at).ok()?, crate::routines::now_in(t, now).ok()?)));
     let (when, suffix) = match local {
@@ -36,9 +43,18 @@ fn day_and_time(at: chrono::NaiveDate, today: chrono::NaiveDate, time: chrono::N
     }
 }
 
-/// [`retry_line`] in the person's timezone setting.
+/// [`retry_line`] on the clock `profile_turn::clock_text` uses for "out of usage until 09:00 CET"
+/// (the timezone setting, else this computer's zone), so one screen shows one zone
+/// (limit-stop-says-so). See [`retry_zone`] for UTC.
 pub(super) async fn retry_line_for(state: &AppState, at: DateTime<Utc>) -> String {
-    retry_line(at, Utc::now(), &super::spend_stop::timezone(state).await)
+    retry_line(at, Utc::now(), &retry_zone(crate::zombie::settings::local_tz(&state.db).await))
+}
+
+/// The zone [`retry_line`] gets from `local_tz`: a UTC zone (a server's usual host zone) is passed
+/// as unset, so the line says "UTC" instead of an unlabelled time that reads as local.
+fn retry_zone(tz: String) -> String {
+    let utc = ["UTC", "Etc/UTC", "Etc/UCT", "UCT", "Universal", "Etc/Universal", "Zulu", "Etc/Zulu", "GMT", "Etc/GMT", "GMT0", "Etc/GMT0", "Etc/GMT+0", "Etc/GMT-0", "Greenwich", "Etc/Greenwich"];
+    if utc.contains(&tz.trim()) { String::new() } else { tz }
 }
 
 /// Parks the turn that just hit a usage limit, if it can be retried: not already a retry, a
@@ -214,4 +230,30 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
         let _ = try_kwant_turn(&scope, &kwant, prompt, opts).await;
     });
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn the_retry_line_is_on_the_persons_clock() {
+        // limit-stop-says-so: "retry this once at 01:09 UTC" next to "out until 02:09 CET" was one
+        // screen in two zones. retry_line_for takes local_tz's zone, the one clock_text uses.
+        let now = Utc.with_ymd_and_hms(2026, 11, 3, 7, 0, 0).unwrap();
+        let at = Utc.with_ymd_and_hms(2026, 11, 3, 8, 0, 0).unwrap();
+        let line = |tz: &str| retry_line(at, now, &retry_zone(tz.to_string()));
+        assert_eq!(line("Europe/Ljubljana"), "⏳ kwnt will retry this once at 09:00 (in about 60 min), when the limit resets.");
+        let summer = Utc.with_ymd_and_hms(2026, 7, 3, 8, 0, 0).unwrap();
+        assert_eq!(
+            retry_line(summer, summer - chrono::Duration::hours(3), &retry_zone("Europe/Ljubljana".into())),
+            "⏳ kwnt will retry this once at 10:00 (in about 3 h), when the limit resets."
+        );
+        // A UTC host zone, or one that can't be read, stays honest: UTC, labelled UTC
+        for tz in ["UTC", "Etc/UTC", " Etc/UTC ", "GMT", "Not/AZone", ""] {
+            assert_eq!(line(tz), "⏳ kwnt will retry this once at 08:00 UTC (in about 60 min), when the limit resets.", "{tz:?}");
+        }
+        assert_eq!(retry_zone("Asia/Tokyo".into()), "Asia/Tokyo");
+    }
 }

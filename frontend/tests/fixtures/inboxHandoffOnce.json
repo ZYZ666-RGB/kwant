@@ -1,0 +1,362 @@
+{
+ "batch": null,
+ "batch_items": [],
+ "counts": {
+  "badge": 5,
+  "failed_or_stuck": 1,
+  "finished": 2,
+  "to_review": 2,
+  "waiting_on_you": 0
+ },
+ "items": [
+  {
+   "action": null,
+   "answer_excerpt": null,
+   "changed": null,
+   "changed_nothing": null,
+   "checked": {
+    "items": [],
+    "items_dropped": 0,
+    "line": "Not checked: nothing verified this result.",
+    "state": "not_checked"
+   },
+   "dismissable": true,
+   "group": "failed_or_stuck",
+   "id": "d-venues",
+   "kind": "delegation",
+   "kwant_id": "85d9e647-781e-487b-8f7f-0cf600e9c9d6",
+   "kwant_name": "Researcher",
+   "link": {
+    "channel_id": null,
+    "direct_kwant_id": null,
+    "thread_id": "th-venues"
+   },
+   "result_conversation_id": null,
+   "result_link": null,
+   "result_message_id": null,
+   "result_thread_id": null,
+   "routine_id": null,
+   "sort_key": [
+    2,
+    0,
+    1796033460000,
+    "Researcher",
+    "d-venues"
+   ],
+   "source": {
+    "delegation_id": "d-venues",
+    "kind": "delegation"
+   },
+   "status": "failed",
+   "summary": "Failed",
+   "timestamp": "2026-11-30T10:11:00.000Z",
+   "title": "Compare three venues",
+   "trail": [],
+   "trail_dropped": 0,
+   "unread": true,
+   "why": "Compare three venues",
+   "why_kind": "ask"
+  },
+  {
+   "answer_excerpt": "Subject: Team offsite on Fri Dec 12 at Vila Zlatica",
+   "approve_error": null,
+   "batchable": false,
+   "being_checked": false,
+   "changed": false,
+   "changed_nothing": true,
+   "checked": {
+    "items": [],
+    "items_dropped": 0,
+    "line": "Not checked: nothing verified this result.",
+    "state": "not_checked"
+   },
+   "couldnt_verify": [],
+   "criteria": [],
+   "criteria_summary": {
+    "met": 0,
+    "not_checked": 0,
+    "not_met": 0,
+    "total": 0
+   },
+   "decisions": {
+    "top": [],
+    "total": 0
+   },
+   "evidence": {
+    "checks": [],
+    "pr": null,
+    "screenshots": []
+   },
+   "group": "to_review",
+   "held_actions": [],
+   "id": "t-invite",
+   "in_review_since": "2026-11-30T10:07:00.000Z",
+   "kind": "review",
+   "kwant_id": "efd53b29-0258-4354-9b40-82b6ee4c55b9",
+   "kwant_name": "Writer",
+   "link": {
+    "channel_id": null,
+    "direct_kwant_id": null,
+    "thread_id": "th-invite"
+   },
+   "mission_id": null,
+   "one_tap": false,
+   "previous_round": null,
+   "project": null,
+   "result_conversation_id": "th-invite",
+   "result_link": {
+    "channel_id": null,
+    "direct_kwant_id": null,
+    "thread_id": "th-invite"
+   },
+   "result_message_id": "m-invite",
+   "result_thread_id": "th-invite",
+   "risk": {
+    "level": null,
+    "reasons": []
+   },
+   "rollback_ok": false,
+   "round": {
+    "max": 2,
+    "n": 1
+   },
+   "send_backs": 0,
+   "sort_key": [
+    3,
+    1,
+    1796033220000,
+    "Writer",
+    "t-invite"
+   ],
+   "source": {
+    "kind": "task",
+    "task_id": "t-invite"
+   },
+   "stale": null,
+   "status": "review",
+   "summary": "No required checks yet.",
+   "task_id": "t-invite",
+   "timestamp": "2026-11-30T10:07:00.000Z",
+   "title": "Draft the offsite invite",
+   "trail": [],
+   "trail_dropped": 0,
+   "unread": true,
+   "verdict": {
+    "checked_at": null,
+    "checker": null,
+    "confidence": null,
+    "id": null,
+    "line": "No required checks yet.",
+    "result": "none",
+    "steps_run": null,
+    "steps_total": null
+   },
+   "why": "Draft the offsite invite for Dec 12",
+   "why_kind": "ask"
+  },
+  {
+   "answer_excerpt": "Dec 12 is held at Vila Zlatica for 14 until Dec 1, free. I didn't pay the €200 deposit.",
+   "approve_error": null,
+   "batchable": false,
+   "being_checked": false,
+   "changed": false,
+   "changed_nothing": true,
+   "checked": {
+    "items": [],
+    "items_dropped": 0,
+    "line": "Not checked: nothing verified this result.",
+    "state": "not_checked"
+   },
+   "couldnt_verify": [],
+   "criteria": [],
+   "criteria_summary": {
+    "met": 0,
+    "not_checked": 0,
+    "not_met": 0,
+    "total": 0
+   },
+   "decisions": {
+    "top": [],
+    "total": 0
+   },
+   "evidence": {
+    "checks": [],
+    "pr": null,
+    "screenshots": []
+   },
+   "group": "to_review",
+   "held_actions": [],
+   "id": "t-hold",
+   "in_review_since": "2026-11-30T10:12:00.000Z",
+   "kind": "review",
+   "kwant_id": "efd53b29-0258-4354-9b40-82b6ee4c55b9",
+   "kwant_name": "Writer",
+   "link": {
+    "channel_id": null,
+    "direct_kwant_id": null,
+    "thread_id": "th-hold"
+   },
+   "mission_id": null,
+   "one_tap": false,
+   "previous_round": null,
+   "project": null,
+   "result_conversation_id": "th-hold",
+   "result_link": {
+    "channel_id": null,
+    "direct_kwant_id": null,
+    "thread_id": "th-hold"
+   },
+   "result_message_id": "m-hold",
+   "result_thread_id": "th-hold",
+   "risk": {
+    "level": null,
+    "reasons": []
+   },
+   "rollback_ok": false,
+   "round": {
+    "max": 2,
+    "n": 1
+   },
+   "send_backs": 0,
+   "sort_key": [
+    3,
+    1,
+    1796033520000,
+    "Writer",
+    "t-hold"
+   ],
+   "source": {
+    "kind": "task",
+    "task_id": "t-hold"
+   },
+   "stale": null,
+   "status": "review",
+   "summary": "No required checks yet.",
+   "task_id": "t-hold",
+   "timestamp": "2026-11-30T10:12:00.000Z",
+   "title": "Hold Dec 12 at Vila Zlatica",
+   "trail": [],
+   "trail_dropped": 0,
+   "unread": true,
+   "verdict": {
+    "checked_at": null,
+    "checker": null,
+    "confidence": null,
+    "id": null,
+    "line": "No required checks yet.",
+    "result": "none",
+    "steps_run": null,
+    "steps_total": null
+   },
+   "why": "Hold Dec 12, pay nothing",
+   "why_kind": "ask"
+  },
+  {
+   "action": null,
+   "answer_excerpt": "Dec 12 is held at Vila Zlatica for 14 until Dec 1, free. I didn't pay the €200 deposit.",
+   "changed": false,
+   "changed_nothing": true,
+   "checked": {
+    "items": [],
+    "items_dropped": 0,
+    "line": "Not checked: nothing verified this result.",
+    "state": "not_checked"
+   },
+   "dismissable": false,
+   "group": "finished",
+   "id": "d-hold",
+   "kind": "delegation",
+   "kwant_id": "efd53b29-0258-4354-9b40-82b6ee4c55b9",
+   "kwant_name": "Writer",
+   "link": {
+    "channel_id": null,
+    "direct_kwant_id": null,
+    "thread_id": "th-hold"
+   },
+   "result_conversation_id": "th-hold",
+   "result_link": {
+    "channel_id": null,
+    "direct_kwant_id": null,
+    "thread_id": "th-hold"
+   },
+   "result_message_id": "m-hold",
+   "result_thread_id": "th-hold",
+   "routine_id": null,
+   "sort_key": [
+    4,
+    0,
+    -1796033520000,
+    "Writer",
+    "d-hold"
+   ],
+   "source": {
+    "delegation_id": "d-hold",
+    "kind": "delegation"
+   },
+   "status": "completed",
+   "summary": "Dec 12 is held at Vila Zlatica for 14 until Dec 1, free. I didn't pay the €200 deposit.",
+   "timestamp": "2026-11-30T10:12:00.000Z",
+   "title": "Hold Dec 12 at Vila Zlatica",
+   "trail": [],
+   "trail_dropped": 0,
+   "unread": true,
+   "why": "Hold Dec 12, pay nothing",
+   "why_kind": "ask"
+  },
+  {
+   "action": null,
+   "answer_excerpt": "Subject: Team offsite on Fri Dec 12 at Vila Zlatica",
+   "changed": false,
+   "changed_nothing": true,
+   "checked": {
+    "items": [],
+    "items_dropped": 0,
+    "line": "Not checked: nothing verified this result.",
+    "state": "not_checked"
+   },
+   "dismissable": false,
+   "group": "finished",
+   "id": "d-invite",
+   "kind": "delegation",
+   "kwant_id": "efd53b29-0258-4354-9b40-82b6ee4c55b9",
+   "kwant_name": "Writer",
+   "link": {
+    "channel_id": null,
+    "direct_kwant_id": null,
+    "thread_id": "th-invite"
+   },
+   "result_conversation_id": "th-invite",
+   "result_link": {
+    "channel_id": null,
+    "direct_kwant_id": null,
+    "thread_id": "th-invite"
+   },
+   "result_message_id": "m-invite",
+   "result_thread_id": "th-invite",
+   "routine_id": null,
+   "sort_key": [
+    4,
+    0,
+    -1796033220000,
+    "Writer",
+    "d-invite"
+   ],
+   "source": {
+    "delegation_id": "d-invite",
+    "kind": "delegation"
+   },
+   "status": "completed",
+   "summary": "Subject: Team offsite on Fri Dec 12 at Vila Zlatica",
+   "timestamp": "2026-11-30T10:07:00.000Z",
+   "title": "Draft the offsite invite",
+   "trail": [],
+   "trail_dropped": 0,
+   "unread": true,
+   "why": "Draft the offsite invite for Dec 12",
+   "why_kind": "ask"
+  }
+ ],
+ "last_seen": null,
+ "now": "2026-11-30T10:59:10.042Z",
+ "since": "2026-11-23T10:59:10.042Z"
+}

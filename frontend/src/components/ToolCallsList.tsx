@@ -1,6 +1,7 @@
 import React from 'react';
 import { CheckCircle2, AlertCircle, Ban, ShieldCheck, ChevronRight, Wrench } from 'lucide-react';
 import { RecordedToolCall, formatArgs, humanizeToolName, parseToolCalls } from '../mcp';
+import { noteCallTitle } from '../toolLabel';
 
 const STATUS: Record<string, { icon: React.ReactNode; label: string; cls: string }> = {
   ok: { icon: <CheckCircle2 size={12} />, label: 'Done', cls: 'text-ok' },
@@ -13,13 +14,21 @@ const ToolCallRow: React.FC<{ call: RecordedToolCall }> = ({ call }) => {
   const status = STATUS[call.status ?? ''] ?? { icon: <Wrench size={12} />, label: call.status ?? '', cls: 'text-zinc-400' };
   const args = formatArgs(call.arguments);
   const hasDetail = !!args || !!call.result;
+  // bot-remembers-minors: a saved note says what was saved, on as many lines as it needs (never cut at 390 px).
+  const note = noteCallTitle(call.tool ?? call.name, call.server, call.arguments, call.status);
   const head = (
     <>
       <span className={`flex-shrink-0 ${status.cls}`} title={status.label}>
         {status.icon}
       </span>
-      <span className="text-zinc-200 font-medium truncate">{humanizeToolName(call.tool ?? call.name)}</span>
-      {call.server && <span className="text-zinc-500 truncate">· {call.server}</span>}
+      {note ? (
+        <span className="text-zinc-200 font-medium min-w-0 break-words [overflow-wrap:anywhere]" data-note-call>
+          {note}
+        </span>
+      ) : (
+        <span className="text-zinc-200 font-medium truncate">{humanizeToolName(call.tool ?? call.name)}</span>
+      )}
+      {call.server && !note && <span className="text-zinc-500 truncate">· {call.server}</span>}
       <span className="ml-auto flex items-center gap-2 flex-shrink-0 text-[10px] text-zinc-500">
         <span className={status.cls}>{status.label}</span>
         {typeof call.duration_ms === 'number' && <span className="font-mono">{call.duration_ms} ms</span>}

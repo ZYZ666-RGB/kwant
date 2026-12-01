@@ -301,6 +301,7 @@ pub async fn tool_ask(state: &AppState, scope: &SelfScope, args: &Value) -> (Str
         let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&card).unwrap_or(Value::Null) });
     }
     changed(state, &q).await;
+    let (title, body) = question_push(&scope.kwant_name, &q.question, &q.choice_list());
     notify(
         state,
         Notification {
@@ -308,8 +309,8 @@ pub async fn tool_ask(state: &AppState, scope: &SelfScope, args: &Value) -> (Str
             kwant_id: scope.kwant_id.clone(),
             kwant_name: scope.kwant_name.clone(),
             channel_id: origin.channel_id.clone(),
-            title: format!("{} has a question", scope.kwant_name),
-            body: push_body(&q.question, &q.choice_list()),
+            title,
+            body,
             thread_id: q.thread_id.clone(),
             card_id: None,
         },
@@ -638,6 +639,7 @@ pub async fn ask_without_waiter(state: &AppState, place: &QuestionPlace, kwant_n
         let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&card).unwrap_or(Value::Null) });
     }
     changed(state, &q).await;
+    let (title, body) = question_push(kwant_name, &q.question, &q.choice_list());
     notify(
         state,
         Notification {
@@ -645,8 +647,8 @@ pub async fn ask_without_waiter(state: &AppState, place: &QuestionPlace, kwant_n
             kwant_id: place.kwant_id.clone(),
             kwant_name: kwant_name.to_string(),
             channel_id: q.channel_id.clone(),
-            title: format!("{kwant_name} has a question"),
-            body: push_body(&q.question, &q.choice_list()),
+            title,
+            body,
             thread_id: q.thread_id.clone(),
             card_id: None,
         },
@@ -767,6 +769,7 @@ pub async fn record_native(state: &AppState, place: &QuestionPlace, kwant_name: 
             let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&card).unwrap_or(Value::Null) });
         }
         changed(state, &q).await;
+        let (title, body) = question_push(kwant_name, &q.question, &q.choice_list());
         notify(
             state,
             Notification {
@@ -774,8 +777,8 @@ pub async fn record_native(state: &AppState, place: &QuestionPlace, kwant_name: 
                 kwant_id: place.kwant_id.clone(),
                 kwant_name: kwant_name.to_string(),
                 channel_id: q.channel_id.clone(),
-                title: format!("{kwant_name} has a question"),
-                body: push_body(&q.question, &q.choice_list()),
+                title,
+                body,
                 thread_id: q.thread_id.clone(),
                 card_id: None,
             },
@@ -810,6 +813,68 @@ pub fn push_body(question: &str, choices: &[String]) -> String {
         false => format!("{question} · {}", masked(&choices.join(" / "))),
     };
     clip_at_word(&body, PUSH_BODY_CHARS)
+}
+
+/// How long the question may run in a question push's title before it is clipped.
+const PUSH_TITLE_QUESTION_CHARS: usize = 40;
+
+/// A question push's body when there is nothing else to say: the title already has the question
+/// and there are no choices. The waiting-on-you reminder uses the same words.
+pub const OPEN_TO_ANSWER: &str = "Open the chat to answer.";
+
+/// The title and body of a question's first push (question-push-choices-first): [`push_title`]
+/// and [`choices_first_body`], except that a question the title already shows whole is not said
+/// again (Mira's C1): the body is then the choices alone, or [`OPEN_TO_ANSWER`] when there are
+/// none. When the title clips the question, the body carries all of it.
+pub fn question_push(kwant_name: &str, question: &str, choices: &[String]) -> (String, String) {
+    let title = push_title(kwant_name, question);
+    let flat = clip_at_word(&super::missions::autofix::redact(question), usize::MAX);
+    let whole_in_title = !flat.is_empty() && clip_at_word(&flat, PUSH_TITLE_QUESTION_CHARS) == flat;
+    let body = match whole_in_title {
+        true => choices_first_body("", choices),
+        false => choices_first_body(question, choices),
+    };
+    match body.is_empty() {
+        true => (title, OPEN_TO_ANSWER.into()),
+        false => (title, body),
+    }
+}
+
+/// The title of a question's push (question-push-choices-first): "{name} asks: {question}", the
+/// question masked, on one line and clipped at a word to [`PUSH_TITLE_QUESTION_CHARS`], so a
+/// collapsed notification row still says what is being asked. A blank question keeps
+/// "{name} has a question". The title leaves kwant exactly like the body, so keys are masked here too.
+pub fn push_title(kwant_name: &str, question: &str) -> String {
+    let short = clip_at_word(&super::missions::autofix::redact(question), PUSH_TITLE_QUESTION_CHARS);
+    match short.is_empty() {
+        true => format!("{kwant_name} has a question"),
+        false => format!("{kwant_name} asks: {short}"),
+    }
+}
+
+/// The body of a question's push when it is first asked (question-push-choices-first): the
+/// choices first, joined by " / ", then " · " and the question, so the part the person answers
+/// from is what a collapsed notification shows. The question is clipped at a word to make room
+/// and the choices stay whole when they fit in [`PUSH_BODY_CHARS`]; past that the whole line is
+/// clipped at a word. Without choices it is [`push_body`]: the question alone. Masked like `push_body`.
+pub fn choices_first_body(question: &str, choices: &[String]) -> String {
+    let one_line = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let choices: Vec<String> = choices.iter().map(|c| one_line(c)).filter(|c| !c.is_empty()).collect();
+    if choices.is_empty() {
+        return push_body(question, &[]);
+    }
+    let choices = one_line(&super::missions::autofix::redact(&choices.join(" / ")));
+    let question = one_line(&super::missions::autofix::redact(question));
+    if question.is_empty() {
+        return clip_at_word(&choices, PUSH_BODY_CHARS);
+    }
+    // What is left for the question after the choices and " · "; too little to say anything and
+    // the whole line is clipped instead (the title still carries the question)
+    let room = PUSH_BODY_CHARS.saturating_sub(choices.chars().count() + 3);
+    match room >= PUSH_TITLE_QUESTION_CHARS / 2 {
+        true => format!("{choices} · {}", clip_at_word(&question, room)),
+        false => clip_at_word(&format!("{choices} · {question}"), PUSH_BODY_CHARS),
+    }
 }
 
 /// `text` on one line, at most `max` chars: when it is longer it is cut at the last word that
@@ -862,6 +927,70 @@ mod tests {
         // A key in the question never reaches the phone
         let keyed = push_body("Use ghp_abcdefghijklmnop1234 for the repo?", &ch(&["Yes", "No"]));
         assert!(!keyed.contains("ghp_"), "{keyed}");
+    }
+
+    #[test]
+    fn a_question_push_leads_with_the_choices() {
+        let ch = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // A short title that says what is asked, and the choices first
+        assert_eq!(push_title("Researcher", "How much a night for the hotel?"), "Researcher asks: How much a night for the hotel?");
+        assert_eq!(
+            choices_first_body("How much a night for the hotel?", &ch(&["€20", "€30", "No limit"])),
+            "€20 / €30 / No limit · How much a night for the hotel?"
+        );
+        // The title's question is clipped at a word to 40 chars, on one line
+        let budget = "What's the venue budget per person, lunch\n included?";
+        assert_eq!(push_title("Researcher", budget), "Researcher asks: What's the venue budget per person…");
+        // A blank question keeps the old title; no choices keeps the question alone
+        assert_eq!(push_title("Researcher", "  \n "), "Researcher has a question");
+        assert_eq!(choices_first_body("Which city\n  should I  start with?", &[]), "Which city should I start with?");
+        assert_eq!(choices_first_body(" ", &ch(&["Yes", " ", "No"])), "Yes / No");
+        // A long question no longer hides the choices: they stay whole, the question is clipped
+        let long = "Should I book the early train that leaves at six and gets in before the museum opens, \
+                    or the later one that arrives at noon, or wait and see what the weather does on the day?";
+        let choices = ch(&["The early train at six", "The later one at noon", "Wait for the weather"]);
+        let body = choices_first_body(long, &choices);
+        assert!(body.chars().count() <= PUSH_BODY_CHARS, "{body}");
+        let (front, q) = body.split_once(" · ").unwrap();
+        assert_eq!(front, "The early train at six / The later one at noon / Wait for the weather");
+        let kept = q.strip_suffix('…').unwrap();
+        let flat = long.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.starts_with(kept) && flat[kept.len()..].starts_with([' ', ',']), "cut mid-word: {q}");
+        // Choices too long for the body: the line is clipped at a word, still within 160
+        let many: Vec<String> = (1..=8).map(|i| format!("Option number {i} with a long label")).collect();
+        let body = choices_first_body(long, &many);
+        assert!(body.chars().count() <= PUSH_BODY_CHARS && body.ends_with('…'), "{body}");
+        assert!(body.starts_with("Option number 1 with a long label / "), "{body}");
+        // A key reaches neither the title nor the body
+        let keyed = "Use ghp_abcdefghijklmnop1234 for the repo?";
+        assert!(!push_title("Researcher", keyed).contains("ghp_"), "{}", push_title("Researcher", keyed));
+        let body = choices_first_body(keyed, &ch(&["Yes", "ghp_abcdefghijklmnop5678"]));
+        assert!(!body.contains("ghp_"), "{body}");
+    }
+
+    #[test]
+    fn a_question_the_title_shows_whole_is_not_said_again() {
+        let ch = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Short question, with choices: the body is the choices alone
+        assert_eq!(
+            question_push("Researcher", "How much a night for the hotel?", &ch(&["€20", "€30", "No limit"])),
+            ("Researcher asks: How much a night for the hotel?".to_string(), "€20 / €30 / No limit".to_string())
+        );
+        // Short question, no choices: nothing left to say but where to answer
+        assert_eq!(
+            question_push("Researcher", "Which city\n should I start with?", &[]),
+            ("Researcher asks: Which city should I start with?".to_string(), OPEN_TO_ANSWER.to_string())
+        );
+        // The title clips a long question: the body carries all of it, choices first
+        let long = "What's the venue budget per person, lunch included?";
+        let (title, body) = question_push("Researcher", long, &ch(&["€40", "€60", "€80"]));
+        assert_eq!(title, "Researcher asks: What's the venue budget per person…");
+        assert_eq!(body, "€40 / €60 / €80 · What's the venue budget per person, lunch included?");
+        let (_, body) = question_push("Researcher", long, &[]);
+        assert_eq!(body, long);
+        // A blank question: the old title, and the choices (or where to answer)
+        assert_eq!(question_push("Researcher", " ", &ch(&["Yes", "No"])), ("Researcher has a question".to_string(), "Yes / No".to_string()));
+        assert_eq!(question_push("Researcher", "", &[]).1, OPEN_TO_ANSWER);
     }
 
     #[test]

@@ -13,6 +13,9 @@ export interface ChatApproval extends PendingApproval {
   refused?: true;
   /** 33a: allowed once in the app (not Telegram), kept in the chat as a quiet line. */
   via?: 'app';
+  /** deny-row-stays: the person said no in the app (with `via` 'app'), kept as "✕ You said no"; `reason` is
+   *  their Say-why words as sent, null without any. */
+  denied?: { reason: string | null };
 }
 
 const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
@@ -170,6 +173,16 @@ const allowedInApp = (c: ApprovalClosed): boolean => c.answered_via == null && c
 export function keepAllowedOnce(settled: ChatApproval[], card: ChatApproval | undefined, decision: string): ChatApproval[] {
   if (!card || decision !== 'allow_once') return settled;
   return addSettled(settled, [{ ...card, waiting: undefined, via: 'app' }]);
+}
+
+/**
+ * deny-row-stays: after the app's Deny succeeds, the card stays in the chat as "✕ You said no", with the
+ * Say-why words (`reason`, as sent) when there were any. Anything else leaves the list as it is.
+ */
+export function keepDenied(settled: ChatApproval[], card: ChatApproval | undefined, decision: string, reason?: string | null): ChatApproval[] {
+  if (!card || decision !== 'deny') return settled;
+  const words = typeof reason === 'string' && reason.trim() ? reason.trim() : null;
+  return addSettled(settled, [{ ...card, waiting: undefined, via: 'app', denied: { reason: words } }]);
 }
 
 /** How long after it was asked an allowed-once approval is still drawn after a reload. */

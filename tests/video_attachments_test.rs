@@ -220,10 +220,18 @@ async fn agents_share_videos_and_see_them_as_frames() {
     let blocks = r["content"].as_array().unwrap();
     let head = blocks[0]["text"].as_str().unwrap();
     assert!(head.starts_with("--- demo.mp4 (video/mp4, 23 KB) ---\nDuration 0:03.0 · 320×240 · h264 · 15 fps · audio aac"), "{head}");
-    assert!(head.ends_with("3 frames, evenly spaced:"), "{head}");
+    // watch-videos A1: read_attachment gives what watch_video gives, a storyboard and the sound
+    assert!(
+        head.ends_with("\nStoryboard: 3 frames on 1 sheet. Read each sheet left to right, top to bottom.\nSheet 1, frames 1–3: 0:00.5 · 0:01.5 · 0:02.5"),
+        "{head}"
+    );
     let images: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "image").collect();
-    assert_eq!(images.len(), 3);
-    assert_eq!(blocks[1]["text"], "frame 1 at 0:00.5");
+    assert_eq!(images.len(), 1, "one sheet");
+    // The fixture has sound; the test space has no OpenAI key
+    let said = blocks.last().unwrap()["text"].as_str().unwrap();
+    assert!(said.starts_with(kwnt::server::watch_video::NOT_TRANSCRIBED), "{said}");
+    let by_tool = self_call(&env, "tok-ws", "watch_video", json!({"id": id})).await;
+    assert_eq!(by_tool["content"], r["content"], "the same answer as watch_video");
     use base64::Engine;
     for img in images {
         assert_eq!(img["mimeType"], "image/jpeg");
@@ -351,4 +359,71 @@ async fn agents_share_audio_and_read_it_as_a_file() {
     let text = blocks[0]["text"].as_str().unwrap();
     assert!(text.starts_with("ep.mp3 is a audio/mpeg file (4 KB). A read-only copy is at "), "{text}");
     assert!(text.ends_with("open it with your own file tools."), "{text}");
+}
+
+/// Seconds-and-tenths times listed in a storyboard line ("Sheet 1, frames 1–4: 0:00.5 · 0:01.5 · …").
+fn listed_times(text: &str) -> usize {
+    text.lines()
+        .filter(|l| l.starts_with("Sheet "))
+        .flat_map(|l| l.split_once(": ").map(|(_, rest)| rest).unwrap_or("").split(" · "))
+        .filter(|t| t.contains(':') && t.contains('.') && t.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '.'))
+        .count()
+}
+
+/// watch-videos A1: a bot watches a clip its browser downloaded (8 s `testsrc` + a 440 Hz
+/// `sine`, made here): a storyboard of 8 frames on at most 2 sheets with 8 times; with from/to,
+/// full frames of that part; a path out of its folder is refused. Needs ffmpeg (CI has it).
+#[tokio::test]
+async fn a_bot_watches_a_downloaded_clip_by_its_path() {
+    let Some(tools) = kwnt::server::video::tools() else {
+        skip::skip_or_fail("ffmpeg and ffprobe", "install ffmpeg, e.g. `apt install ffmpeg`");
+        return;
+    };
+    let env = setup().await;
+    let ws = env.tmp.path().join("ws");
+    std::fs::create_dir_all(ws.join("downloads")).unwrap();
+    let made = std::process::Command::new(&tools.ffmpeg)
+        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=25:duration=8", "-f", "lavfi", "-i", "sine=frequency=440:duration=8"])
+        .args(["-c:v", "mpeg4", "-q:v", "5", "-c:a", "aac", "-shortest", "-y"])
+        .arg(ws.join("downloads/flow clip.mp4"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    direct_turn(&env, "tok-dl", &env.a, Some(ws.clone())).await;
+
+    let start = std::time::Instant::now();
+    let r = self_call(&env, "tok-dl", "watch_video", json!({"path": "downloads/flow clip.mp4"})).await;
+    let took = start.elapsed();
+    assert_eq!(r["isError"], false, "{r}");
+    let blocks = r["content"].as_array().unwrap();
+    let head = blocks[0]["text"].as_str().unwrap();
+    assert!(head.starts_with("--- flow clip.mp4 (video/mp4, "), "{head}");
+    assert!(head.contains("Duration 0:08.0 · 640×360 · mpeg4 · 25 fps · audio aac"), "{head}");
+    assert!(head.contains("\nStoryboard: 8 frames on 2 sheets. Read each sheet left to right, top to bottom.\n"), "{head}");
+    assert_eq!(listed_times(head), 8, "{head}");
+    let images: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "image").collect();
+    assert!((1..=2).contains(&images.len()), "{}", images.len());
+    use base64::Engine;
+    for img in &images {
+        let jpg = base64::engine::general_purpose::STANDARD.decode(img["data"].as_str().unwrap()).unwrap();
+        assert!(jpg.starts_with(&[0xFF, 0xD8, 0xFF]) && jpg.len() < 5 * 1024 * 1024);
+    }
+    let said = blocks.last().unwrap()["text"].as_str().unwrap();
+    assert!(said.starts_with(kwnt::server::watch_video::NOT_TRANSCRIBED), "a 440 Hz tone is sound: {said}");
+    eprintln!("watch_video on an 8 s clip took {took:?}");
+
+    let r = self_call(&env, "tok-dl", "watch_video", json!({"path": "downloads/flow clip.mp4", "from": 2, "to": 4})).await;
+    assert_eq!(r["isError"], false, "{r}");
+    let blocks = r["content"].as_array().unwrap();
+    assert!(blocks[0]["text"].as_str().unwrap().ends_with("\n2 frames from 0:02.0 to 0:04.0:"), "{r}");
+    assert_eq!(blocks[1]["text"], "frame 1 at 0:02.5");
+    assert_eq!(blocks[3]["text"], "frame 2 at 0:03.5");
+    assert_eq!(blocks.iter().filter(|b| b["type"] == "image").count(), 2);
+
+    let r = self_call(&env, "tok-dl", "watch_video", json!({"path": "../../etc/passwd"})).await;
+    assert_eq!((r["isError"].as_bool(), text_of(&r)), (Some(true), kwnt::server::bot_files::OUTSIDE.to_string()));
+    std::fs::write(ws.join("downloads/notes.mp4"), "not a video").unwrap();
+    let r = self_call(&env, "tok-dl", "watch_video", json!({"path": "downloads/notes.mp4"})).await;
+    assert_eq!(text_of(&r), "downloads/notes.mp4 isn't a video (MP4, MOV or WebM), so I can't watch it.");
+    assert_eq!(tmp_files(&env), 0, "frames and sound are not kept");
 }

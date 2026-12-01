@@ -478,6 +478,10 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         ["", "api", "teams", "from-template" | "suggest"] => true,
         ["", "api", "teams", _, "template"] => true,
         ["", "api", "teams", _] => matches!(*method, Method::DELETE | Method::PUT | Method::PATCH),
+        // df2: which Framework a team builds with, when it stops for the person, and a space's
+        // default for new teams are the person's; reading them stays open
+        ["", "api", "teams", _, "framework"] => *method != Method::GET && *method != Method::HEAD,
+        ["", "api", "spaces", _, "framework"] => *method != Method::GET && *method != Method::HEAD,
         ["", "api", "channels", _] => *method == Method::PATCH,
         ["", "api", "kwants", _] => *method == Method::DELETE,
         // 25e: what a bot may do without asking, and taking it back, are the person's
@@ -499,6 +503,8 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         ["", "api", "facts", ..] => true,
         ["", "api", "skills", ..] => *method != Method::GET && *method != Method::HEAD,
         ["", "api", "bot-actions" | "imports", _, "undo"] => *method == Method::POST,
+        // kg3a: applying a bot's plan and its Undo all are the person's, like a single Undo
+        ["", "api", "bot-plans", _, "apply" | "undo"] => *method == Method::POST,
         // Import from this computer reads the person's home folder (other apps' bots, memories and
         // skills), and a GitHub link makes the server fetch from the internet: both the person's
         // (0.8.0 A2/A3), the list included
@@ -1035,6 +1041,8 @@ mod tests {
         assert!(person_only(&post, "/api/pockets/abcdef/remove"));
         assert!(person_only(&post, "/api/pockets/abcdef/reset-pin"));
         assert!(person_only(&get, "/api/pockets/abcdef/photo/ph_AAAAAAAAAAAAAAAA"));
+        assert!(person_only(&get, "/api/pockets/abcdef/app/versions"));
+        assert!(person_only(&post, "/api/pockets/abcdef/app/rollback"));
         assert!(person_only(&get, "/api/quiz-drafts/qd_1"));
         assert!(person_only(&post, "/api/quiz-drafts/qd_1/questions"));
         assert!(person_only(&Method::PATCH, "/api/quiz-drafts/qd_1/questions/2"));
@@ -1080,6 +1088,12 @@ mod tests {
         assert!(!person_only(&get, "/api/team-templates"));
         assert!(!person_only(&post, "/api/teams"));
         assert!(!person_only(&get, "/api/teams/t1"));
+        // df2 Frameworks: setting a team's or a space's is the person's; the list and reads aren't
+        assert!(person_only(&put, "/api/teams/t1/framework"));
+        assert!(person_only(&put, "/api/spaces/spc_default/framework"));
+        assert!(!person_only(&get, "/api/teams/t1/framework"));
+        assert!(!person_only(&get, "/api/spaces/spc_default/framework"));
+        assert!(!person_only(&get, "/api/frameworks"));
         assert!(person_only(&get, "/api/kwants/k1/always-allowed"));
         assert!(person_only(&del, "/api/kwants/k1/always-allowed/"));
         for (m, p) in [
@@ -1236,6 +1250,10 @@ mod tests {
         assert!(person_only(&del, "/api/kwants/k1"));
         assert!(person_only(&del, "/api/teams/t1/"));
         assert!(person_only(&post, "/api/bot-actions/b1/undo"));
+        assert!(person_only(&post, "/api/bot-plans/p1/apply"));
+        assert!(person_only(&post, "/api/bot-plans/p1/undo"));
+        assert!(!person_only(&get, "/api/bot-plans/p1"));
+        assert!(!person_only(&post, "/api/bot-plans/p1/decline"));
         assert!(person_only(&post, "/api/imports/i1/undo"));
         assert!(person_only(&get, "/api/import/local"));
         assert!(person_only(&post, "/api/import/local/preview"));

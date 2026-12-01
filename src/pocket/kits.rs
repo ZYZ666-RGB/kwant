@@ -161,6 +161,12 @@ pub enum KitError {
 
 pub trait Kit: Send + Sync + 'static {
     fn id(&self) -> &'static str;
+    /// pocket-apps-known: the name people know the kit by, as the bots' "Pocket apps" note lists
+    /// it (`Secret Santa`, not `santa`). A new kit shows in the note by being registered in
+    /// [`kit`]; until it names itself, the note shows its id.
+    fn name(&self) -> &'static str {
+        self.id()
+    }
     fn rules(&self, spec: &Value) -> KitRules;
     /// `Err` is a plain sentence for the bot or the person (shown as is).
     fn validate_spec(&self, spec: &Value) -> Result<(), String>;
@@ -259,6 +265,12 @@ pub trait Kit: Send + Sync + 'static {
     fn taking_part(&self) -> (&'static str, &'static str) {
         ("player", "players")
     }
+    /// queue-end-summary: the kit's own line for how it went, said instead of "N players took
+    /// part." in the ended post, its notification and the Inbox Done row ("1 day · 3 served ·
+    /// average 1 min" for a queue). `None` (the default): the generic words, byte for byte.
+    fn end_summary(&self, _state: &Value) -> Option<String> {
+        None
+    }
     /// party-card-and-results (Mira's office-party pass m1): the ended line's outcome in the
     /// kit's own words, said instead of "N players took part." (a decided vote: "Winter
     /// wonderland wins with 6 of 8."; a photo wall: "12 photos on the wall."). Counts and
@@ -343,6 +355,7 @@ pub fn kit(id: &str) -> Option<&'static dyn Kit> {
         super::wall::ID => Some(&super::wall::Wall),
         super::desk::ID => Some(&super::desk::Desk),
         super::queue::ID => Some(&super::queue::Queue),
+        super::split::ID => Some(&super::split::Split),
         MADE_ID => Some(&super::made::Made),
         _ => None,
     }
@@ -350,13 +363,19 @@ pub fn kit(id: &str) -> Option<&'static dyn Kit> {
 
 /// Every kit id this build can make a pocket with.
 pub fn kit_ids() -> Vec<&'static str> {
-    ["test", crate::kits::quiz::KIT_ID, super::santa::ID, super::gather::ID, super::wall::ID, super::desk::ID, super::queue::ID, MADE_ID].into_iter().filter(|id| kit(id).is_some()).collect()
+    ["test", crate::kits::quiz::KIT_ID, super::santa::ID, super::gather::ID, super::wall::ID, super::desk::ID, super::queue::ID, super::split::ID, MADE_ID].into_iter().filter(|id| kit(id).is_some()).collect()
 }
 
 /// Every kit id but [`MADE_ID`] (pa12 L2): what `pocket_apps=on` turns on by itself and what
 /// Settings lists, since `made` has its own switch, `pocket_make`.
 pub fn plain_kit_ids() -> Vec<&'static str> {
     kit_ids().into_iter().filter(|id| *id != MADE_ID).collect()
+}
+
+/// pocket-apps-known: the ready-made kits a person can be offered, in registry order: every
+/// [`plain_kit_ids`] kit but the core's `test` kit. A kit registered in [`kit`] joins by itself.
+pub fn ready_made_kits() -> Vec<&'static dyn Kit> {
+    plain_kit_ids().into_iter().filter(|id| *id != "test").filter_map(kit).collect()
 }
 
 fn test_kit_allowed() -> bool {

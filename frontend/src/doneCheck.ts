@@ -93,6 +93,19 @@ export const PARTS_HEADING = 'Parts of your request';
 export const NO_CRITERIA_HELP = 'Nothing checked this part.';
 export const criteriaToggle = (open: boolean, n: number): string => (open ? 'Hide what proves it' : `Show what proves it (${n})`);
 
+/**
+ * phone-day-minors: a reply that claimed nothing a check could test (no Done: line, no checks, no parts) and that
+ * nothing checked draws no check box at all; "Not checked: nothing verified this result." would read as a warning
+ * on an ordinary answer. A Done: claim with no check keeps the box: that is the honest warning.
+ */
+export function claimedNothing(c: Pick<Checked, 'state' | 'items' | 'parts' | 'parts_total'>, doneText: string | null | undefined): boolean {
+  if (c.state !== 'not_checked') return false;
+  if (typeof doneText === 'string' && doneText.trim()) return false;
+  if (c.items.length > 0) return false;
+  if (Array.isArray(c.parts) && c.parts.length > 0) return false;
+  return !(typeof c.parts_total === 'number' && c.parts_total > 0);
+}
+
 /** design.md section 4: the line when the server's is blank. */
 export const FALLBACK_LINE: Record<CheckState, string> = {
   checked: 'Checked: every check passed.',

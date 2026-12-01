@@ -128,6 +128,59 @@ Suggested buttons:
 - Prompt inputs are person-only too (Phase C C0), with the same 403/401 rules: `PUT`/`PATCH /api/teams/:id` and `PATCH /api/channels/:id` (instructions, members), every non-GET `/api/kwants/:id/memories…` route (a note written there is saved as the person's, for any bot), and every non-GET `/api/skills…` route (create, edit, enable, delete, approve, reject). Bots keep using their actions (`team_update`, `channel_update`), memory tools and `skill_propose`; reads stay open. Imported notes are flagged `imported: true` and shown to bots as "(imported)", not "(written by the person)"; the person editing one clears the flag.
 - After a change, the card's meta is updated and SSE sends `bot_action_updated { action }`. That event is routed to the space and the chat context (channel, direct chat or thread).
 
+## Plans (kg3a)
+
+A plan is several changes on one card. The person taps **Apply** once to make them all and can put them all back with one **Undo all**. Only the space's guide bot is offered the `plan_propose` tool: the setting `guide:<space_id>` holds that bot's id. kg4 sets it for Pip. Until then no bot has the tool, and calling it gives `Unknown tool plan_propose.` Bots can't set it, because `settings_update` only takes the six agent settings.
+
+### The tool
+
+`plan_propose {summary, steps: [{tool, args}]}`:
+- `summary`: one sentence for the card, at most 300 characters.
+- `steps`: 1 to **10** steps. Each `tool` is a change tool with the args it takes on its own.
+  - Applied by the plan: `routine_create`, `follow_up_create`, `routine_update`, `routine_pause`, `routine_resume`, `routine_delete`, `bot_create`, `bot_update`, `settings_update`, `space_create`, `space_update`, `channel_create`, `channel_update`.
+  - **Destructive** (`bot_delete`, `space_archive`, `profile_delete`): each is filed at once as its own pending request with its own card (`needs_confirmation: true`, plus `plan_id` and `plan_step`). Apply never runs it; the person confirms or declines it on that card, as with any other request.
+- Every step is checked when the plan is proposed, by the same code its tool runs, stopping just before the change. A later step can name a bot, channel or routine that an earlier step creates. The first step that fails refuses the whole plan (`Nothing was planned. Step N (tool): <the tool's reason>`) and nothing is recorded.
+- A step outside the lists above is refused with the same lines as "Refused" above. Payments, email and deleting history get their own lines. `routine_run_now` is refused because it can't be undone; reads are refused because they belong before the plan.
+- A plan counts as **one change** against the 10-per-turn limit when it is proposed. Applying it later counts nothing more.
+- A `bot_create` in a plan needs no `requested_by_person`, and doesn't count toward the daily automatic-hire cap: the Apply tap is the person's confirmation.
+
+### Data
+
+- `bot_plans`: `id, space_id, kwant_id, turn_id, channel_id, direct_kwant_id, thread_id, summary, status, message_id, created_at, resolved_at`. `status` is one of `proposed | applying | applied | undoing | undone | declined`. Each move is a compare-and-set, so a second tap gets 409.
+- Each step is a `bot_actions` row with `plan_id` and `plan_step` (1-based). The status CHECK is unchanged.
+  - A safe step waits as `pending` with `plan_call` (`{tool, args}`, never sent to clients). Apply runs it and the row becomes an ordinary `applied` change with before, after and Undo. Its `created_at` is when it was applied.
+  - A destructive step is an ordinary pending request (no `plan_call`).
+- The single-action routes refuse to confirm or decline a waiting safe step (409 "this is a step of a plan: apply or decline the plan on its card"). Single **Undo** works on an applied step.
+
+### The card
+
+The plan's message (`sender_role: "kwant"`) carries `meta`:
+
+```
+{kind: "bot_plan", plan_id, kwant_id, summary, status,
+ steps: [{id, step, action, target_kind, target_id, summary, status,
+          needs_confirmation, own_card, can_undo, reason}],
+ done, total, can_apply, can_undo, created_at, resolved_at}
+```
+
+- `done` and `total` count the steps Apply runs; destructive steps are listed with `own_card: true`.
+- `reason` is set on a step that was declined at Apply, with what its tool said.
+- The text is a lead line and one numbered line per step. The lead is "Plan, needs your OK: …", then "Done: …", "Undone: …" or "Declined: …". The step notes are "(done)", "(not done: …)", "(undone)", or "(waits for your OK on its own card)".
+- Buttons: **Apply** and **Decline** when `can_apply`; **Undo all** when `can_undo`.
+
+### Routes
+
+- `GET /api/bot-plans/:id`: the card meta. 404 if there is no such plan.
+- `POST /api/bot-plans/:id/apply` runs the waiting steps in order. It returns `{plan, results: [{id, step, action, summary, status, reason}]}`.
+  - A step that fails, or does nothing because things are already that way, is declined with its tool's text as `reason`, and the rest go on.
+  - 409 if the plan isn't `proposed` ("this plan was already applied", "this plan was declined", …), or if the space is archived.
+- `POST /api/bot-plans/:id/undo` (Undo all) undoes the applied steps **newest first**, and returns the same shape.
+  - First it checks every step: if another applied change outside the plan touched one of its targets since, it returns 409 "Something changed after this. Undo that first, or undo these one by one." and undoes nothing.
+  - A step that can't go back is named in its `reason`; the others still go back, and the plan stays `applied` so Undo all can try again.
+- `POST /api/bot-plans/:id/decline`: the waiting steps are declined and nothing changes. Destructive requests keep their own cards.
+- `apply` and `undo` are person-only in `auth.rs` (401 `{person_only:true}` from another machine without the API token). All three POSTs return **403** for a turn token or a non-API bearer.
+- Progress uses the existing event: for each step, SSE `bot_action_updated { action }`, where `action` also carries `plan` (the plan card meta above). The plan message's meta and text are updated too. There is no new event kind.
+
 ## Hiring
 
 A bot does every request itself first, including suggesting a missing tool server with `mcp_suggest`. It may propose hiring a new bot only when:

@@ -325,7 +325,7 @@ pub fn parse_plan(answer: &str, input: &Input) -> Result<DeliveryPlan, Refused> 
                 .team
                 .iter()
                 .find(|b| b.id == named)
-                .or_else(|| input.team.iter().find(|b| b.name.eq_ignore_ascii_case(named.trim_start_matches('@'))));
+                .or_else(|| input.team.iter().find(|b| crate::router::tags::answers_to(&b.name, named)));
             let (Some(bot), part) = (bot, clip(&w.part, MAX_PART_CHARS)) else { continue };
             if who.len() < MAX_WHO && !who.iter().any(|(id, _)| id == &bot.id) {
                 who.push((bot.id.clone(), part));
@@ -510,7 +510,7 @@ pub fn expects_block(plan: &DeliveryPlan, bot: &str, name_of: &dyn Fn(&str) -> S
         Role::Replier { part, helpers } => {
             out.push_str(&format!("\nYou answer the person, in one reply. Your part: {part}."));
             if !helpers.is_empty() {
-                let parts: Vec<String> = helpers.iter().map(|(id, p)| format!("{}: {p}", name_of(id))).collect();
+                let parts: Vec<String> = helpers.iter().map(|(id, p)| format!("{}: {p}", crate::router::tags::name_with_handle(&name_of(id)))).collect();
                 out.push_str(&format!(
                     " Your teammates' parts: {}. Hand each one its part by @mentioning them, then fold what they hand \
                      back into your one reply; they don't answer the person themselves.",
@@ -519,14 +519,15 @@ pub fn expects_block(plan: &DeliveryPlan, bot: &str, name_of: &dyn Fn(&str) -> S
             }
         }
         Role::Helper { part, replier } => {
-            let r = name_of(replier);
+            // Handing back is an @mention, so the helper sees the replier's handle ("Shop helper (@ShopHelper)").
+            let r = crate::router::tags::name_with_handle(&name_of(replier));
             out.push_str(&format!(
                 "\nYour part: {part}. {r} answers the person: hand your result to {r} in a short reply. Don't answer the \
                  person's whole message, and don't decide differently from {r}."
             ));
         }
         Role::Bystander { replier } => {
-            let r = name_of(replier);
+            let r = crate::router::tags::name_with_handle(&name_of(replier));
             out.push_str(&format!("\n{r} answers this message. Add something only if you're asked, and never contradict {r}."));
         }
     }
@@ -865,6 +866,11 @@ mod tests {
         assert!(!helper.contains("You answer the person"));
         let other = expects_block(&p, "b-other", &name_of);
         assert!(other.contains("Frontend answers this message"));
+        // A replier whose name has spaces is named with its @handle, so a helper hands back to @ShopHelper, not "@Shop"
+        let spaced = |id: &str| if id == "b-front" { "Shop helper".to_string() } else { name_of(id) };
+        let helper = expects_block(&p, "b-growth", &spaced);
+        assert!(helper.contains("Shop helper (@ShopHelper) answers the person: hand your result to Shop helper (@ShopHelper)"));
+        assert!(expects_block(&p, "b-other", &spaced).contains("Shop helper (@ShopHelper) answers this message"));
 
         // A bot the analyzer didn't name but the chat routed to still replies, first
         let mut q = p.clone();

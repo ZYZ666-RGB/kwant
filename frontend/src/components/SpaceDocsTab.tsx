@@ -12,6 +12,7 @@ import {
   formatSize,
   markOf,
   shortFolder,
+  showsDocsFolder,
   sortDocs,
   spaceDocsApi,
 } from '../spaceDocs';
@@ -36,7 +37,7 @@ export function problemText(kind: string, file: { name: string; size: number }):
     case 'bad_name':
       return 'Names can’t start with a dot or contain “..”. Rename it, then add it.';
     case 'wrong_kind':
-      return 'Bots read .md, .txt and .pdf. Save it as a PDF, then add it.';
+      return 'Bots read .md, .txt, .csv and .pdf. Save a spreadsheet as a CSV and anything else as a PDF, then add it.';
     case 'too_large':
       return tooBig(file.size);
     case 'no_text':
@@ -55,7 +56,7 @@ export function problemText(kind: string, file: { name: string; size: number }):
 }
 
 /** Settings › Documents (design §1): see, add and remove this space's files. */
-export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhone?: boolean }> = ({ spaceId, isPhone = false }) => {
+export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhone?: boolean; focusAdd?: number }> = ({ spaceId, isPhone = false, focusAdd = 0 }) => {
   const [list, setList] = useState<SpaceDocList | null>(null);
   const [failed, setFailed] = useState(false);
   // Add, remove and the page text come in the second server step: hidden until the server has them.
@@ -92,6 +93,14 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
       live = false;
     };
   }, [spaceId, load]);
+
+  // keep-file-for-bot: opened from a chat's "Keep files for <bot>", Add (Choose files) takes focus once it shows.
+  const focusedAdd = useRef(0);
+  useEffect(() => {
+    if (!focusAdd || focusedAdd.current === focusAdd || !canEdit || !list || !chooseRef.current) return;
+    focusedAdd.current = focusAdd;
+    chooseRef.current.focus();
+  }, [focusAdd, canEdit, list]);
 
   const docs = list ? sortDocs(list.docs) : [];
   const atLimit = docs.length >= DOC_MAX_COUNT;
@@ -194,7 +203,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
     ) : isPhone ? (
       <div className="space-y-2 p-4 rounded-xl border border-zinc-800 bg-zinc-900/50" data-docs-drop>
         <p className="text-[13px] font-medium text-zinc-100">Add your files</p>
-        <p className="text-xs text-zinc-400">.md, .txt or a PDF with text in it · up to 2 MB each</p>
+        <p className="text-xs text-zinc-400">.md, .txt, .csv or a PDF with text in it · up to 2 MB each</p>
         {choose}
       </div>
     ) : (
@@ -208,7 +217,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
         </span>
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-medium text-zinc-100">Drop files here, or choose them</p>
-          <p className="text-xs text-zinc-400">.md, .txt or a PDF with text in it · up to 2 MB each</p>
+          <p className="text-xs text-zinc-400">.md, .txt, .csv or a PDF with text in it · up to 2 MB each</p>
         </div>
         {choose}
       </div>
@@ -230,7 +239,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
       </p>
       {canEdit && <div className={isPhone ? 'w-full mt-1' : 'mt-1'}>{choose}</div>}
       <p className="text-xs text-zinc-400">
-        {canEdit && !isPhone ? 'or drop them here · ' : ''}.md, .txt or a PDF with text in it · up to 2 MB each
+        {canEdit && !isPhone ? 'or drop them here · ' : ''}.md, .txt, .csv or a PDF with text in it · up to 2 MB each
       </p>
     </div>
   );
@@ -383,7 +392,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
           </span>
           <div className="min-w-0 flex-1">
             <p className="text-[13px] font-medium text-zinc-100">Drop files here, or choose them</p>
-            <p className="text-xs text-zinc-400">.md, .txt or a PDF with text in it · up to 2 MB each</p>
+            <p className="text-xs text-zinc-400">.md, .txt, .csv or a PDF with text in it · up to 2 MB each</p>
           </div>
           {choose}
         </div>
@@ -433,7 +442,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
         </div>
       )}
 
-      {list && (
+      {list && showsDocsFolder() && (
         <p className="mt-4 text-xs text-zinc-400 leading-relaxed [overflow-wrap:anywhere]" data-docs-folder>
           Files you put in{' '}
           <code className="rounded-md border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[11.5px] text-zinc-300" title={list.folder}>
@@ -450,7 +459,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
           )}
         </p>
       )}
-      {list && isPhone && (
+      {list && isPhone && showsDocsFolder() && (
         <div className="mt-1">
           <button type="button" onClick={copyFolder} className={`inline-flex items-center gap-1 h-11 -my-1.5 rounded text-xs text-info hover:text-sky-200 hover:underline ${focusRing}`}>
             <Copy size={12} aria-hidden="true" /> {copied ? 'Copied' : 'Copy folder'}

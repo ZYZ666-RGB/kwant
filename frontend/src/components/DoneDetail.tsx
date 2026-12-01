@@ -5,7 +5,7 @@
 
 import React, { useEffect, useId, useState } from 'react';
 import { AlertTriangle, ChevronRight, CornerUpLeft, Eye, Loader2 } from 'lucide-react';
-import type { InboxItem } from '../api/inbox';
+import type { FoldedHandoff, InboxItem } from '../api/inbox';
 import { type Routine, type RoutineRun, continuityApi } from '../continuity';
 import {
   type DoneMessage,
@@ -22,6 +22,7 @@ import {
   noChecksSet,
   redoInChatLabel,
   servedDropped,
+  teamFolded,
   teamLead,
   trailDropped,
   trailFrom,
@@ -29,6 +30,7 @@ import {
   trailHeading,
   whyLead,
 } from '../doneAway';
+import { localClock } from '../clock';
 import { knownChecked } from '../doneCheck';
 import { DoneCheck } from './DoneCheck';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -193,14 +195,73 @@ export const DoneChipsAndCheck: React.FC<{
   );
 };
 
-/** The answer, "What <bot> did" and "Why", in the mockup's order. */
+/**
+ * done-rows-fold-handoffs (Mira's m1/m2): a team job's finished hand-offs, one line each ("Ben · Price list", its
+ * time, Open), since they no longer have Done rows of their own. Nothing when the item folded none.
+ */
+export const DoneFolded: React.FC<{
+  item: InboxItem;
+  onOpen?: (f: FoldedHandoff) => void;
+  now?: number;
+}> = ({ item, onOpen, now }) => {
+  const uid = useId();
+  const folded = teamFolded(item);
+  if (!folded.length) return null;
+  return (
+    <section aria-labelledby={`${uid}-fold`} className="space-y-2 min-w-0" data-done-folded>
+      <h3 id={`${uid}-fold`} className={label}>
+        Hand-offs
+      </h3>
+      <ul className="space-y-1.5">
+        {folded.map((f) => {
+          const at = localClock(f.timestamp, now);
+          return (
+            <li key={f.delegation_id} className="flex items-center gap-2 min-w-0 text-body" data-folded-row={f.delegation_id}>
+              <ModernAvatar role={f.kwant_name} name={f.kwant_name} size={20} kwantId={f.kwant_id} modelBadge={false} />
+              <span className="min-w-0 flex-1 break-words text-zinc-100">
+                <span className="font-semibold">{f.kwant_name}</span>
+                {' · '}
+                {f.title}
+                {at && (
+                  <span className="block sm:inline whitespace-nowrap">
+                    <span className="hidden sm:inline" aria-hidden="true">{' · '}</span>
+                    <time dateTime={f.timestamp} className="tabular-nums text-meta text-zinc-400">
+                      {at}
+                    </time>
+                  </span>
+                )}
+              </span>
+              {onOpen && (
+                <button
+                  type="button"
+                  onClick={() => onOpen(f)}
+                  className={`${linkBtn} shrink-0`}
+                  data-compact
+                  data-open-folded={f.delegation_id}
+                  aria-label={`Open ${f.kwant_name}’s hand-off: ${f.title}`}
+                >
+                  Open <ChevronRight size={14} aria-hidden="true" />
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+};
+
+/** The answer, "What <bot> did", the folded hand-offs and "Why", in the mockup's order. */
 export const DoneSections: React.FC<{
   item: InboxItem;
   d: DoneDetailData;
   place: string | null;
   onOpenChat?: () => void;
   onEditRoutine?: (id: string) => void;
-}> = ({ item, d, place, onOpenChat, onEditRoutine }) => {
+  /** Opens a folded hand-off's thread (team jobs). */
+  onOpenFolded?: (f: FoldedHandoff) => void;
+  now?: number;
+}> = ({ item, d, place, onOpenChat, onEditRoutine, onOpenFolded, now }) => {
   const uid = useId();
   const bot = item.kwant_name;
   const excerpt = typeof item.answer_excerpt === 'string' && item.answer_excerpt.trim() ? item.answer_excerpt : null;
@@ -292,6 +353,8 @@ export const DoneSections: React.FC<{
         </section>
       )}
 
+      <DoneFolded item={item} onOpen={onOpenFolded} now={now} />
+
       {routine ? (
         <section aria-labelledby={`${uid}-why`} className="space-y-2 min-w-0" data-done-why>
           <h3 id={`${uid}-why`} className={label}>
@@ -344,9 +407,10 @@ export const DoneItemView: React.FC<{
   phone?: boolean;
   onOpenChat?: () => void;
   onEditRoutine?: (id: string) => void;
+  onOpenFolded?: (f: FoldedHandoff) => void;
   /** The clock the meta line reads "today" from; the device's own when left out. */
   now?: number;
-}> = ({ item, d, place, hideTitle = false, phone = false, onOpenChat, onEditRoutine, now }) => {
+}> = ({ item, d, place, hideTitle = false, phone = false, onOpenChat, onEditRoutine, onOpenFolded, now }) => {
   const uid = useId();
   const title = doneTitle(item);
   return (
@@ -363,7 +427,7 @@ export const DoneItemView: React.FC<{
         </div>
       </header>
       <DoneChipsAndCheck item={item} d={d} onAddCheck={d.routine && onEditRoutine ? () => onEditRoutine(d.routine!.id) : undefined} />
-      <DoneSections item={item} d={d} place={place} onOpenChat={onOpenChat} onEditRoutine={onEditRoutine} />
+      <DoneSections item={item} d={d} place={place} onOpenChat={onOpenChat} onEditRoutine={onEditRoutine} onOpenFolded={onOpenFolded} now={now} />
       {onOpenChat && (
         <div className={phone ? 'grid gap-2' : 'flex flex-wrap gap-2'} data-actions>
           <button

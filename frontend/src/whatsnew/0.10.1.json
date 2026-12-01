@@ -1,0 +1,40 @@
+{
+  "version": "0.10.1",
+  "date": "2026-11-30",
+  "highlights": [
+    {
+      "id": "keep-file-for-bot",
+      "title": "Keep a chat file for your bots",
+      "text": "Press Keep for ShopHelper on a file in a chat. It goes to Space docs, so your bots can read it in any chat, not only this one.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "proposed-fact-inbox-row",
+      "title": "Confirm what a bot wants everyone to know",
+      "text": "When a bot proposes a shared fact, it shows in your Inbox with Confirm and Not true. Your other bots use it only after you confirm.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "display-name-spaces",
+      "title": "Bot names with spaces",
+      "text": "Call a bot \"Shop helper\" if you like. Teammates mention it as @ShopHelper, and the bots you already have keep their names and handles.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "watch-videos",
+      "title": "Bots can watch videos",
+      "text": "Attach a video or let a bot download one. The bot now sees a storyboard of its frames and, with an OpenAI API key in Apps & accounts, reads what is said and when.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "A bot reading your file no longer posts a copy of it, and memory search brings back fewer unrelated notes.",
+    "\"Pocket apps are off\" names the page with the switch: Settings › All spaces › Bots on their own.",
+    "A quiz guest page says \"1 point\" for a 1-point winner, and no \"Hosted with Quizmaster\" without a host.",
+    "A hand-off that fails on a model provider error shows as failed, with Retry, never as verified."
+  ]
+}

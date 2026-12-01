@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "openspec",
+  "name": "OpenSpec",
+  "best_for": "Existing code: one change at a time, proposed before it is built.",
+  "roles": [],
+  "stages": [],
+  "tracks": { "all": [], "fewer": null },
+  "detect": ["openspec/"],
+  "files_line": "Writes its files in openspec/ in your repo.",
+  "source": {
+    "repo": "https://github.com/Fission-AI/OpenSpec",
+    "version": "",
+    "commit": "",
+    "license": "MIT",
+    "attribution": "Fission AI",
+    "trademark_note": "",
+    "telemetry_off_env": { "DO_NOT_TRACK": "1", "OPENSPEC_TELEMETRY": "0" }
+  },
+  "cost_line": null,
+  "available": false
+}

@@ -610,3 +610,26 @@ export function changesBots(type: string, data: unknown): boolean {
   }
   return false;
 }
+
+/** A bot action on `kind` that was applied, undone or confirmed, from its update event or its card in a new message. */
+function botActionOn(kind: string, type: string, data: unknown): boolean {
+  const d = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+  if (!d) return false;
+  let card: BotActionMeta | null = null;
+  if (type === 'bot_action_updated' || type === 'BotActionUpdated') card = parseBotActionMeta((d.action as BotAction | undefined)?.card);
+  else if (type === 'message_added' || type === 'MessageAdded') card = parseBotActionMeta((d.message as { meta?: unknown } | undefined)?.meta);
+  return !!card && card.target_kind === kind && ['applied', 'undone', 'confirmed'].includes(card.status);
+}
+
+/**
+ * #1473: whether a live event added, changed or removed a channel, so the sidebar's channel list should be read again:
+ * a bot made, renamed or changed a channel, or that was undone (here or on another device).
+ */
+export function changesChannels(type: string, data: unknown): boolean {
+  return botActionOn('channel', type, data);
+}
+
+/** Whether a live event added or changed a space (a bot's space_create / space_update, or its undo), so the switcher reloads. */
+export function changesSpaces(type: string, data: unknown): boolean {
+  return botActionOn('space', type, data);
+}

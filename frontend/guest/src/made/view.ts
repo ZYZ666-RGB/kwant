@@ -58,6 +58,11 @@ export interface MadeView {
   /** The box's clock when it sent this view (ms), so a countdown runs on the box's time, not the phone's. */
   now: number | null;
   version: string;
+  /** pa12 P1 (contract, P1/impl.md): the surfaces whose live version has bot-written code (`view.app.custom`). */
+  custom: ('phone' | 'screen')[];
+  /** Who the strip names: the host's first name (`view.app.by`), and whether a bot made it or a file brought it. */
+  by: string | null;
+  from: 'bot' | 'file';
   ended: boolean;
 }
 
@@ -226,7 +231,11 @@ export function madeFrom(json: unknown): { view: MadeView; version?: number } | 
     can: arr(v.can).filter((c): c is string => typeof c === 'string'),
     me,
     now: time(v.now) ?? null,
-    version: str(app?.version, 40) ?? '',
+    // L5 sends the live version as a number (src/pocket/mod.rs `json!({ "version": v })`); P2's fake sends a string.
+    version: str(app?.version, 40) ?? (int(app?.version) !== undefined && int(app?.version)! > 0 ? String(int(app?.version)) : ''),
+    custom: (['phone', 'screen'] as const).filter((x) => arr(app?.custom).includes(x)),
+    by: str(app?.by, 40) ?? null,
+    from: app?.from === 'file' ? 'file' : 'bot',
     ended: p?.state === 'ended',
   };
   return { view, version: int(s.version) };

@@ -1,0 +1,161 @@
+title: Pocket apps: quizzes and sign-ups your bot runs live
+description: Ask a kwant bot for a pub quiz, a Secret Santa or a sign-up sheet. Guests scan a QR code and join from their phone with no account, and the bot runs it live.
+path: pocket-apps.html
+active: pocket
+faq: yes
+card_title: Pocket apps
+card: Quizzes, Secret Santas and sign-ups your bot makes and runs live, on your own box.
+card_art: team
+---
+<section class="page-head">
+  <div class="wrap">
+    <p class="kicker">Pocket apps · on in kwant 0.10.0</p>
+    <h1>Pocket apps: two-way pages your bot runs live</h1>
+    <p class="lede">Ask a bot for a pub quiz on Friday, a Secret Santa or a sign-up sheet. You get a small app on your own kwant box and a QR code to share. Friends scan it and join in their phone's browser, with no account and nothing to install. The bot runs it while you play.</p>
+    <div class="cta">
+      <a class="btn btn-violet" href="docs/install.html">Install kwant</a>
+      <a class="btn btn-soft" href="#off">How to turn it off</a>
+    </div>
+  </div>
+</section>
+
+<section id="how" class="fgroup" aria-labelledby="how-title">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">How it works</p>
+      <h2 id="how-title">One sentence in, a QR code out</h2>
+    </div>
+    <ol class="steps">
+      <li class="step">
+        <p class="step-n">1</p>
+        <h3>Say what you want</h3>
+        <p class="step-say">Make a pub quiz for Friday, 8 pm, 4 rounds, one on 90s music, about 25 friends.</p>
+        <p>The bot writes the questions and checks each answer against the page it quotes.</p>
+      </li>
+      <li class="step">
+        <p class="step-n">2</p>
+        <h3>It checks before you share</h3>
+        <p class="step-chips"><span>30 pretend players</span><span>Every question</span></p>
+        <p>A dry run plays the whole quiz with 30 pretend players. The QR code appears only once the run comes out clean.</p>
+      </li>
+      <li class="step">
+        <p class="step-n">3</p>
+        <h3>Friends scan and play</h3>
+        <p class="step-chips"><span>Phone browser</span><span>No account</span></p>
+        <p>Guests type a name and play. A TV or laptop shows the big screen, your phone is the remote, and the bot keeps the scores.</p>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<section id="kits" class="fgroup alt" aria-labelledby="kits-title">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">What you can make</p>
+      <h2 id="kits-title">The kits in kwant 0.10.0</h2>
+      <p>Each kit is plain code on your box. The bot sets one up from what you tell it.</p>
+    </div>
+    <div class="grid two">
+      <div class="card"><div class="card-body">
+        <h3>Quiz night</h3>
+        <p>Your bot writes the questions and each round's intro, and checks every answer against a source. It settles near misses like "Messi" and "Lionel Messi" and keeps the leaderboard live.</p>
+      </div></div>
+      <div class="card"><div class="card-body">
+        <h3>Secret Santa</h3>
+        <p>Names are drawn with couples kept apart. Each person sees only their own match, with their wish list and the budget, on their own phone. Rejoining needs the 4-digit PIN they chose.</p>
+      </div></div>
+      <div class="card"><div class="card-body">
+        <h3>Sign-ups, RSVPs and votes</h3>
+        <p>Slots with a cap and a waiting list that moves up on its own. RSVPs with plus-ones and food needs. Secret-ballot votes, one pick or ranked.</p>
+      </div></div>
+      <div class="card"><div class="card-body">
+        <h3>Photo wall</h3>
+        <p>Guests send full-size photos from the browser. Location and camera details are removed on arrival, and a photo reaches the big screen only after you approve it.</p>
+      </div></div>
+      <div class="card"><div class="card-body">
+        <h3>Guest guide</h3>
+        <p>For a holiday flat or a small shop. Each guest has a private chat with your bot, answered from the facts you gave it, up to a daily limit you set.</p>
+      </div></div>
+      <div class="card"><div class="card-body">
+        <h3>Queue ticket</h3>
+        <p>One QR code on the counter. A customer taps Take a ticket and sees their place in the queue. You press Call next. No name needed.</p>
+      </div></div>
+    </div>
+  </div>
+</section>
+
+<section id="why" class="fgroup" aria-labelledby="why-title">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">Why it's different</p>
+      <h2 id="why-title">Free, on your own box, with a bot running it</h2>
+    </div>
+    <div class="grid two">
+      <div class="card"><div class="card-body">
+        <h3>A bot runs the night</h3>
+        <p>Your bot writes every line of the show before the night, then judges near-miss text answers and keeps the leaderboard live. Timers and scores are plain code, so the game never waits on a model. Kahoot's AI drafts questions from your input or a PDF before a game, and Kahoot asks hosts to check what it writes (<a href="https://trust.kahoot.com/ai-powered-features-in-kahoot/" rel="noopener">Kahoot trust page</a>, checked 29 Nov 2026).</p>
+      </div></div>
+      <div class="card"><div class="card-body">
+        <h3>Free, with no monthly pool</h3>
+        <p>Pocket apps are part of kwant, which is free and open source. A quiz, Secret Santa or sign-up takes up to 60 people by default, with no monthly pool and no subscription. You pay only for the AI model you connect. For comparison, Slido's free Basic plan allows 100 participants a session (<a href="https://community.slido.com/community-q-a-7/how-many-participants-for-a-free-plan-user-7842" rel="noopener">Slido community, staff answer</a>, checked 29 Nov 2026).</p>
+      </div></div>
+      <div class="card"><div class="card-body">
+        <h3>Your box, your guests' data</h3>
+        <p>Pocket pages are served from your kwant, and guests' names, answers and photos are stored there. In a quiz, joining, scoring and the leaderboard never call a model. If your bot uses a cloud model such as Claude or OpenAI, a near-miss text answer goes to that model to be judged. A Guest guide's chats are answered by your bot's model, so they go to it too.</p>
+      </div></div>
+      <div class="card"><div class="card-body">
+        <h3>A date on the data</h3>
+        <p>Each pocket tells guests how long it keeps their data before they type a name. A quiz deletes names and answers 7 days after it ends, and a Secret Santa 7 days after the reveal or gift date. A photo wall deletes photos 30 days after it ends.</p>
+      </div></div>
+    </div>
+  </div>
+</section>
+
+<section id="off" class="fgroup alt" aria-labelledby="off-title">
+  <div class="wrap">
+    <div class="row">
+      <div class="row-copy">
+        <p class="kicker">Your choice</p>
+        <h2 id="off-title">Turn it off in one tap</h2>
+        <p>From 0.10.0, Pocket apps are on unless you turned them off before. To turn them off, open <b>Settings › All spaces › Bots</b> and switch <b>Pocket apps</b> off. Guests can't join and bots can't make pocket apps until you turn it back on.</p>
+        <p>Or from a script, signed in as you:</p>
+        <pre><code>POST /api/settings
+{"pocket_apps": "off"}</code></pre>
+        <p>The guest port only listens while you have a pocket, so a kwant with no pockets has no extra port open.</p>
+      </div>
+      <div class="frame"><a class="zoom" href="assets/media/pocket-apps-switch-1328.webp" data-caption="kwant Settings, All spaces, Bots: the Pocket apps switch is on, under Bots can use their own tools. Its hint reads: Guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account. Off, guests can't join and bots can't make pocket apps."><picture><source media="(max-width: 640px)" srcset="assets/media/pocket-apps-switch-phone-764.webp" width="764" height="446"><img src="assets/media/pocket-apps-switch-1328.webp" width="1328" height="380" loading="lazy" decoding="async" alt="kwant Settings, All spaces, Bots: the Pocket apps switch is on, under Bots can use their own tools. Its hint reads: Guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account. Off, guests can't join and bots can't make pocket apps."></picture></a></div>
+    </div>
+  </div>
+</section>
+
+<section id="start" class="fgroup" aria-labelledby="start-title">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">Get started</p>
+      <h2 id="start-title">Try it before Friday</h2>
+      <p>Install kwant, add a login, then ask any bot for a quiz.</p>
+    </div>
+    {{install:pocket}}
+    <p class="section-foot"><a class="more-link" href="docs/quickstart.html">Quickstart →</a> <a class="more-link" href="features.html">All features →</a></p>
+  </div>
+</section>
+
+<div class="wrap">
+    <article class="prose solo">
+<section class="faq" id="faq" aria-labelledby="faq-title">
+<h2 id="faq-title">FAQ</h2>
+<h3>Do guests need an account or an app?</h3>
+<p>No. Guests scan the QR code, open the page in their phone's browser and type a name. A Secret Santa or a photo wall also asks for a 4-digit PIN, so only they can rejoin as themselves.</p>
+<h3>Is it free?</h3>
+<p>Yes. Pocket apps are part of kwant, which is free and open source under the AGPL-3.0. A quiz, Secret Santa or sign-up takes up to 60 people by default. You pay only for the AI model your bot uses.</p>
+<h3>How do friends reach my box?</h3>
+<p>On the same Wi-Fi, at your computer's address. From anywhere, through your own https address, a Tailscale Funnel you already run, or a quick tunnel you turn on for one pocket. A Secret Santa runs for weeks, so it never gets a quick tunnel, whose address changes each time it starts.</p>
+<h3>Where is guest data kept, and for how long?</h3>
+<p>On your kwant box. Each pocket says how long before anyone types a name: a quiz deletes names and answers 7 days after it ends. In a quiz, only a near-miss text answer goes to your bot's model to be judged, and that is a cloud service if your bot uses one. A Guest guide sends each guest's message to your bot's model to answer it.</p>
+<h3>Why not self-host an open-source quiz app?</h3>
+<p>You can. You would still write every question yourself and run the quiz server yourself. With kwant, the bot writes and checks the questions, and the quiz runs on the kwant you already have.</p>
+<h3>How do I turn Pocket apps off?</h3>
+<p>Open Settings › All spaces › Bots and switch Pocket apps off, or send <code>POST /api/settings</code> with <code>{"pocket_apps": "off"}</code>. Guests can't join and bots can't make pocket apps until you turn it back on.</p>
+</section>
+    </article>
+</div>

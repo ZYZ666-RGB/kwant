@@ -56,6 +56,7 @@ const VERBS: &[Verb] = &[
     ("browser_snapshot", "reading the browser page", "read the browser page", false),
     ("browser_screenshot", "looking at the browser page", "look at the browser page", false),
     ("ask_user", "asking you a question", "ask you a question", false),
+    ("idea_drop", "leaving a note in the Idea jar", "leave a note in the Idea jar", false),
     ("request_human_step", "asking you to do a step in the browser", "ask you to do a step in the browser", false),
     ("web_search", "searching the web", "search the web", false),
     ("websearch", "searching the web", "search the web", false),
@@ -79,6 +80,7 @@ const VERBS: &[Verb] = &[
     ("killshell", "stopping a running command", "stop a running command", false),
     ("killbash", "stopping a running command", "stop a running command", false),
     ("use_skill", "using a skill", "use a skill", false),
+    ("watch_video", "watching a video", "watch a video", false),
 ];
 
 /// Claude's own built-in names and the key they read as (toolLabel.ts `BUILT_IN_ALIASES`). Only
@@ -183,26 +185,57 @@ pub fn action(tool: &str, server: Option<&str>, source: Option<&str>) -> Option<
 /// "running a command", `mcp__slack__send_message` → "sending a message on Slack", an unknown
 /// `mcp__srv__foo_bar` → "using foo bar (srv)". Never empty, never a backtick.
 pub fn doing(tool: &str, server: Option<&str>) -> String {
+    words(tool, server, false)
+}
+
+/// What a bot asks to do with any tool, after "<bot> wants to" (toolLabel.ts form 1,
+/// `toolAction`, the in-app card's words): `mcp__kwnt_tools__browser_act` → "use the browser",
+/// `mcp__slack__send_message` → "send a message on Slack", an unknown `mcp__srv__foo_bar` → "use
+/// foo bar (srv)". Unlike [`action`] it names MCP tools in words too (the approval push,
+/// approval-push-says-the-click). Never empty, never a backtick, never the `mcp__` name.
+pub fn wants_to(tool: &str, server: Option<&str>) -> String {
+    words(tool, server, true)
+}
+
+/// [`wants_to`], but only for a tool kwant's verb table knows (a `VERBS` row, a built-in alias or a
+/// Claude Code browser tool); `None` for any other tool, so the caller keeps naming it. The words
+/// a Telegram approval uses (telegram-approval-words): `mcp__kwnt_tools__browser_act` → "use the
+/// browser", `send_message` on `slack` → "send a message on Slack". `source` is the card's
+/// `details.source`: an MCP card with no server is that server's own tool, so an MCP `Bash` with a
+/// blank server is never claude's Bash and stays `None` (33u).
+pub fn known_wants_to(tool: &str, server: Option<&str>, source: Option<&str>) -> Option<String> {
+    let (name, place) = split(tool, server);
+    if place.is_none() && source == Some("mcp") {
+        return None;
+    }
+    verb(name, place.is_none())?;
+    Some(wants_to(tool, server))
+}
+
+/// [`doing`] (`base` false) or [`wants_to`] (`base` true): toolLabel.ts `verb`.
+fn words(tool: &str, server: Option<&str>, base: bool) -> String {
     let (name, server) = split(tool, server);
-    if let Some(&(_, ing, _, on_server)) = verb(name, server.is_none()) {
+    if let Some(&(_, ing, plain_form, on_server)) = verb(name, server.is_none()) {
+        let said = if base { plain_form } else { ing };
         return match server {
-            Some(s) if on_server => format!("{ing} on {}", server_name(s)),
-            _ => ing.to_string(),
+            Some(s) if on_server => format!("{said} on {}", server_name(s)),
+            _ => said.to_string(),
         };
     }
+    let head = if base { "use" } else { "using" };
     let name = match plain(name, true) {
         n if n.is_empty() => "a tool".to_string(),
         n => n,
     };
     match server.map(|s| plain(s, false)).filter(|s| !s.is_empty()) {
-        Some(s) => format!("using {name} ({s})"),
-        None => format!("using {name}"),
+        Some(s) => format!("{head} {name} ({s})"),
+        None => format!("{head} {name}"),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{action, doing, BUILT_INS};
+    use super::{action, doing, known_wants_to, wants_to, BUILT_INS};
     use serde_json::Value;
 
     #[test]
@@ -339,8 +372,47 @@ mod tests {
             let server = c["server"].as_str();
             let (ing, base) = (c["ing"].as_str().unwrap(), c["base"].as_str().unwrap());
             assert_eq!(doing(tool, server), ing, "{tool} {server:?}");
+            // approval-push-says-the-click: the push's words for any tool are toolAction's
+            assert_eq!(wants_to(tool, server), base, "{tool} {server:?}");
             let push = c["push"].as_bool().unwrap();
             assert_eq!(action(tool, server, c["source"].as_str()), push.then_some(base), "{tool} {server:?} {:?}", c["source"]);
+        }
+    }
+
+    /// telegram-approval-words: a tool the verb table knows reads as the card and the push say it;
+    /// any other tool is `None`, so Telegram keeps naming it and its server.
+    #[test]
+    fn known_tools_read_in_words_and_others_keep_their_names() {
+        for (tool, server, source, words) in [
+            ("browser_act", Some("kwnt_tools"), Some("mcp"), "use the browser"),
+            ("mcp__kwnt_tools__browser_act", None, None, "use the browser"),
+            ("mcp__kwnt_tools__browser_open", Some(""), Some("mcp"), "open a page"),
+            ("send_message", Some("slack"), Some("mcp"), "send a message on Slack"),
+            ("create_issue", Some("github"), Some("mcp"), "open an issue on GitHub"),
+            ("mcp__browser__agent_browser_tab_new", None, Some("mcp"), "use the browser"),
+            ("Glob", None, Some("claude_builtin"), "look for files"),
+        ] {
+            assert_eq!(known_wants_to(tool, server, source).as_deref(), Some(words), "{tool} {server:?}");
+            assert_eq!(known_wants_to(tool, server, source).unwrap(), wants_to(tool, server), "{tool}: the push's words");
+        }
+        for (tool, server, source) in [
+            ("lookup", Some("files"), Some("mcp")),
+            ("GITHUB_CREATE_ISSUE", Some("composio"), Some("mcp")),
+            ("mcp__srv__foo_bar", None, None),
+            ("memory_add", Some("kwnt_tools"), Some("mcp")),
+            ("Foo", None, Some("claude_builtin")),
+            ("shell", None, Some("local_shell")),
+            ("", None, None),
+            // An MCP server's own `read` or `task` isn't claude's
+            ("read", Some("fs"), Some("mcp")),
+            ("mcp__linear__task", None, None),
+            // 33u: an MCP card named `Bash` with a blank or no server keeps its name
+            ("Bash", Some(""), Some("mcp")),
+            ("Bash", Some("  "), Some("mcp")),
+            ("Bash", None, Some("mcp")),
+            ("browser_act", None, Some("mcp")),
+        ] {
+            assert_eq!(known_wants_to(tool, server, source), None, "{tool} {server:?}");
         }
     }
 }

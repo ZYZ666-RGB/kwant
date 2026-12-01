@@ -298,3 +298,31 @@ async fn closers_and_clear_matches_dont_stick_to_the_asker() {
     say("kwant", bob.clone(), "Which city are you in?").await;
     assert_eq!(routed_to(&app, &state, &cid, "Munich").await, (bob.clone(), Some("asked".into())));
 }
+
+/// Sends `prompt` to the channel and returns the bot it went to, once its turn has ended.
+async fn sent_to(app: &Router, state: &AppState, channel: &str, prompt: &str) -> String {
+    let mut events = state.event_sender.subscribe();
+    let sent = ok(app, "POST", "/api/chat/send", Some(json!({"channel_id": channel, "prompt": prompt, "sender_id": "user"}))).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !matches!(events.recv().await.map(|e| e.unscoped().clone()), Ok(RuntimeEvent::TurnEnded { .. })) {}
+    })
+    .await
+    .expect("the turn ended");
+    sent["kwant"].as_str().unwrap_or_else(|| panic!("{sent}")).to_string()
+}
+
+/// display-name-spaces: a bot called "Shop helper" is reached by @ShopHelper in any case, and a
+/// bot renamed "Otto Two" by @OttoTwo. Live HTTP path.
+#[tokio::test]
+async fn a_bot_with_spaces_in_its_name_is_reached_by_its_handle() {
+    let (app, state, _tmp) = setup().await;
+    let shop = ok(&app, "POST", "/api/kwants", Some(bot("Shop helper"))).await["id"].as_str().unwrap().to_string();
+    let otto = ok(&app, "POST", "/api/kwants", Some(bot("Otto"))).await["id"].as_str().unwrap().to_string();
+    let c = ok(&app, "POST", "/api/channels", Some(json!({"name": "desk", "lead_kwant_id": otto, "member_kwants": [otto, shop]}))).await;
+    let cid = c["id"].as_str().unwrap().to_string();
+    assert_eq!(sent_to(&app, &state, &cid, "@ShopHelper what's in stock?").await, "Shop helper");
+    assert_eq!(sent_to(&app, &state, &cid, "@shophelper and now?").await, "Shop helper");
+
+    ok(&app, "PUT", &format!("/api/kwants/{otto}"), Some(bot("Otto Two"))).await;
+    assert_eq!(sent_to(&app, &state, &cid, "@OttoTwo please take this").await, "Otto Two");
+}

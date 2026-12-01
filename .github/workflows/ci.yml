@@ -50,6 +50,8 @@ jobs:
           node guest/e2e/remote.mjs "$RUNNER_TEMP/guest-shots"
           node guest/e2e/queue.mjs "$RUNNER_TEMP/guest-shots"
           node guest/e2e/made.mjs "$RUNNER_TEMP/guest-shots"
+          # pa12 P1: a bot-written screen in its sandboxed frame, the strip above it and the bridge rules.
+          node guest/e2e/made-frame.mjs "$RUNNER_TEMP/guest-shots"
           # pa12 K1: the app-document frame policy (security-review.md section 3-4), proved in Chromium always and
           # in WebKit when it installs here; frame-policy.mjs itself skips WebKit gracefully if it doesn't.
           npx --prefix "$RUNNER_TEMP/pw" playwright-core install webkit --with-deps || echo "webkit did not install; frame-policy.mjs will run Chromium only and note it"
@@ -162,6 +164,17 @@ jobs:
           key: fresh-machine
       - name: Build kwnt
         run: cargo build --locked --bin kwnt
+      # Every built-in business pack passes the same check a shared pack must (docs/teams-api.md §10),
+      # and so does every built-in Framework in packs/methods/ (df2)
+      - name: Check built-in packs
+        run: |
+          status=0
+          for p in packs/*/ packs/methods/*/; do
+            [ "$p" = packs/methods/ ] && continue
+            echo "kwnt pack check $p"
+            target/debug/kwnt pack check "$p" || status=1
+          done
+          exit $status
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -214,7 +227,9 @@ jobs:
       # and the bot browser launch, each the median of 5 runs against scripts/perf_budget.json. It blocks (Ada, Nov 26,
       # perf-idle-memory #1265: with continue-on-error idle memory crept 109 -> 166 MB unseen): a median over its limit in a
       # measure listed under "blocking" in perf_budget.json fails this step and so the fresh-machine job. A measure that
-      # is not blocking (browser_launch_s, until #1266) shows WARN in the summary and does not fail.
+      # is not blocking (browser_launch_s, until #1266) shows WARN in the summary and does not fail. Debug memory blocks
+      # on heap (the *_anon_mb rows) and total RSS only WARNs, because debug file pages track code size (Nov 30,
+      # perf-debug-heap-budget); the perf-release job below still blocks on total RSS.
       - name: Performance budget
         # 3 memory runs also sync Find a tool's copy of a fake 75,000-entry registry (after_search_rss_mb)
         timeout-minutes: 20

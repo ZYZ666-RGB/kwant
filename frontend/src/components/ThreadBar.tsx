@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Archive, ArchiveRestore, ArrowLeft, ArrowRightLeft, Check, ChevronDown, HelpCircle, Loader2, MessageSquare, Plus, RotateCw, Square } from 'lucide-react';
 import { Badge, BadgeKind, Thread, TurnMap, sortThreads, threadBadge, writingBadge } from '../threads';
+import { useKeyboardUp } from '../keyboard';
 
 const BADGE_STYLE: Record<BadgeKind, string> = {
   working: 'text-sky-300 bg-sky-500/10 border-sky-500/30',
@@ -393,8 +394,11 @@ export interface ThreadHeaderProps {
   onArchive: (archived: boolean) => Promise<string | void>;
 }
 
-/** Above an open thread: what it is, its status, Stop while it runs, and Archive. */
+/** Above an open thread: what it is, its status, Stop while it runs, and Archive. On a phone it steps aside
+ *  while the keyboard is up (it took 2 of a 508 px screen's rows) and comes back when the keyboard closes;
+ *  it stays mounted, so a Stop in flight or its error line survive. */
 export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, delegatedBy, onBack, onStop, onArchive }) => {
+  const keyboardUp = useKeyboardUp();
   const [busy, setBusy] = useState<'stop' | 'archive' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const running = badge?.kind === 'working' || badge?.kind === 'waiting' || badge?.kind === 'queued';
@@ -408,7 +412,11 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
   };
 
   return (
-    <div className="px-3 sm:px-6 py-2 border-b border-zinc-800/80 bg-zinc-900/20 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+    <div
+      hidden={keyboardUp}
+      data-thread-header
+      className={`${keyboardUp ? 'hidden' : 'flex'} px-3 sm:px-6 py-2 border-b border-zinc-800/80 bg-zinc-900/20 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs`}
+    >
       <button
         type="button"
         onClick={onBack}

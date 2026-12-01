@@ -52,7 +52,7 @@ pub async fn enabled(state: &AppState) -> bool {
 pub fn tool() -> Value {
     json!({
         "name": TOOL,
-        "description": "Set up a front desk: a guest page where your bot answers guests' questions from the facts the person gives \
+        "description": "Pocket app: set up a front desk: a guest page where your bot answers guests' questions from the facts the person gives \
             (a guest guide for a guesthouse, Airbnb or holiday flat: check-in, Wi-Fi, parking, house rules), or a booking desk where \
             people book a time (appointments: a haircut, a lesson, a table) and the person confirms each one. Guests open it on their \
             phones; the person sees every conversation and answers what the bot can't. Call it first with no arguments to get the fields \
@@ -284,7 +284,7 @@ pub(crate) fn expand_fill(rule: &Value, now: NaiveDateTime) -> Result<Vec<Value>
 
 pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult {
     if !enabled(state).await {
-        return fail("Pocket apps are off on this kwant.");
+        return fail(format!("Pocket apps are off on this kwant. The person can turn them on in {}.", crate::pocket::SWITCH_PAGE));
     }
     let desk_in = match desk_arg(args) {
         Ok(Some(d)) => d,

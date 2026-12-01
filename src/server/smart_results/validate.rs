@@ -565,6 +565,13 @@ fn check_pocket(p: &super::Pocket) -> Result<(), String> {
     if let Some(d) = &p.desk {
         check_desk(p, d)?;
     }
+    // queue-card-in-chat: kit `queue` carries `queue` and nothing else does
+    if (p.kit == crate::pocket::queue::ID) != p.queue.is_some() {
+        return Err("a pocket's queue part".into());
+    }
+    if let Some(q) = &p.queue {
+        check_queue(p, q)?;
+    }
     // party-card-and-results: kit `gather` carries `gather`, kit `wall` carries `wall`, and
     // nothing else does
     if (p.kit == crate::pocket::gather::ID) != p.gather.is_some() {
@@ -578,6 +585,141 @@ fn check_pocket(p: &super::Pocket) -> Result<(), String> {
     }
     if let Some(w) = &p.wall {
         check_wall(p, w)?;
+    }
+    // trip-split-kit: kit `split` carries `split` and nothing else does
+    if (p.kit == crate::pocket::split::ID) != p.split.is_some() {
+        return Err("a pocket's split part".into());
+    }
+    if let Some(t) = &p.split {
+        check_split(p, t)?;
+    }
+    Ok(())
+}
+
+/// Keys a Split costs card never has, at any depth: a guest's id, a key, a token or a PIN.
+const SPLIT_SECRET_KEYS: [&str; 7] = ["guest_id", "player_id", "key", "host_key", "guest_key", "token", "pin"];
+
+/// A Split costs trip's card (frontend `validSplit`, Pixel): live, or ended with `ended: true`; its
+/// join rides inside it (never at the top); members and costs within the kit's caps; no guest id,
+/// key, token or PIN; no other kit's part and no quiz results.
+fn check_split(p: &super::Pocket, t: &serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+    let Some(o) = t.as_object() else { return Err("a split part that isn't an object".into()) };
+    if let Some(k) = find_key(t, &SPLIT_SECRET_KEYS, 0) {
+        return Err(format!("a split part carrying {k}"));
+    }
+    let ended = o.get("ended").and_then(Value::as_bool).ok_or("split ended")?;
+    if p.state != if ended { "ended" } else { "live" } {
+        return Err(format!("a {} pocket's split", p.state));
+    }
+    if p.join.is_some() || p.santa.is_some() || p.desk.is_some() || p.queue.is_some() || p.gather.is_some() || p.wall.is_some() || p.results.is_some() {
+        return Err("a split pocket with another kit's part".into());
+    }
+    let members = o.get("members").and_then(Value::as_array).ok_or("split members")?;
+    if members.len() > crate::pocket::split::MAX_PEOPLE || members.iter().any(|m| m.get("name").and_then(Value::as_str).is_none_or(|n| utf16_len(n) > 40)) {
+        return Err("split members".into());
+    }
+    let costs = o.get("costs").and_then(Value::as_array).ok_or("split costs")?;
+    if costs.len() > crate::pocket::split::MAX_COSTS {
+        return Err("split costs".into());
+    }
+    o.get("currency").and_then(|c| c.get("code")).and_then(Value::as_str).and_then(crate::pocket::split::Currency::of).ok_or("split currency")?;
+    Ok(())
+}
+
+/// A customer's or the host's own words on a queue's card (the client's `optPlain`): absent, null,
+/// empty or a string within `max` with no control character but a tab or newline. The card shows it
+/// as plain text, so a `<` a guest typed doesn't refuse the host's card.
+fn opt_plain(v: Option<&serde_json::Value>, max: usize) -> bool {
+    match v {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::String(t)) => utf16_len(t) <= max && !t.chars().any(|c| (c as u32) < 0x20 && c != '\t' && c != '\n'),
+        Some(_) => false,
+    }
+}
+
+/// Keys that would let someone act as a customer or the host on a queue's card: a guest's id, a key
+/// or a token, at any depth.
+const QUEUE_SECRET_KEYS: [&str; 8] = ["guest", "guest_id", "player_id", "key", "host_key", "guest_key", "token", "pin"];
+
+/// A take-a-number queue's card (frontend `validQueue` and `validPocket`'s queue rules): writing,
+/// live or ended; its join rides inside it (never at the top, never a quick tunnel); a known
+/// state, whole counts, at most 260 tickets with distinct numbers and at most one called, first
+/// names within 40 characters; no guest id, key or token.
+fn check_queue(p: &super::Pocket, q: &serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+    if !matches!(p.state.as_str(), "writing" | "live" | "ended") {
+        return Err(format!("a queue pocket {:?}", p.state));
+    }
+    if p.join.is_some() || p.santa.is_some() || p.desk.is_some() || p.gather.is_some() || p.wall.is_some() || p.results.is_some() {
+        return Err("a queue pocket with another kit's part".into());
+    }
+    let Some(o) = q.as_object() else { return Err("a queue part that isn't an object".into()) };
+    if let Some(k) = find_key(q, &QUEUE_SECRET_KEYS, 0) {
+        return Err(format!("a queue part carrying {k}"));
+    }
+    match o.get("state").and_then(Value::as_str) {
+        Some("setup" | "open" | "paused" | "closed" | "ended") => {}
+        None if p.state == "writing" => {}
+        _ => return Err("queue state".into()),
+    }
+    let spec = o.get("spec").filter(|s| !s.is_null());
+    if let Some(sp) = spec {
+        if !sp.is_object() {
+            return Err("queue spec".into());
+        }
+        opt_pocket_text(sp.get("title").filter(|t| t.as_str() != Some("")), 80, "queue title")?;
+        opt_pocket_text(sp.get("line"), 80, "queue line")?;
+        opt_pocket_text(sp.get("host_name"), 40, "queue host")?;
+        if sp.get("call_minutes").is_some_and(|c| !c.is_null() && c.as_u64().is_none_or(|n| !(1..=10).contains(&n))) {
+            return Err("queue call minutes".into());
+        }
+    }
+    let count_ok = |v: Option<&Value>| v.is_none_or(|v| v.is_null() || v.as_u64().is_some_and(|n| n <= 1_000_000));
+    for k in ["closed_waiting", "now_serving", "next_number"] {
+        if !count_ok(o.get(k)) {
+            return Err(format!("queue {k}"));
+        }
+    }
+    if let Some(s) = o.get("summary").filter(|s| !s.is_null()) {
+        let Some(s) = s.as_object() else { return Err("queue summary".into()) };
+        for k in ["served_today", "skipped_today", "left_today", "waiting", "avg_minutes", "longest_wait_minutes", "days", "served_total", "avg_total_minutes"] {
+            if !count_ok(s.get(k)) {
+                return Err(format!("queue summary {k}"));
+            }
+        }
+    }
+    for (k, max) in [("pause_text", 60), ("close_text", 140)] {
+        if !opt_plain(o.get(k), max) {
+            return Err(format!("queue {k}"));
+        }
+    }
+    let tickets = match o.get("tickets") {
+        None | Some(Value::Null) => &[][..],
+        Some(Value::Array(a)) if a.len() <= 260 => a.as_slice(),
+        Some(_) => return Err("queue tickets".into()),
+    };
+    let mut numbers = std::collections::HashSet::new();
+    let mut called = 0;
+    for t in tickets {
+        let n = t["number"].as_u64().filter(|n| (1..=100_000).contains(n)).ok_or("queue ticket number")?;
+        if !numbers.insert(n) {
+            return Err("queue ticket numbers".into());
+        }
+        match t["state"].as_str() {
+            Some("waiting" | "skipped") => {}
+            Some("called") => called += 1,
+            _ => return Err("queue ticket state".into()),
+        }
+        if !opt_plain(t.get("name"), 40) {
+            return Err("queue ticket name".into());
+        }
+    }
+    if called > 1 {
+        return Err("queue tickets called".into());
+    }
+    if let Some(j) = o.get("join").filter(|j| !j.is_null()) {
+        check_stable_join(j, "queue")?;
     }
     Ok(())
 }
@@ -603,7 +745,7 @@ fn check_wall(p: &super::Pocket, w: &serde_json::Value) -> Result<(), String> {
     if p.state != if live { "live" } else { "ended" } {
         return Err(format!("a {} pocket's wall", p.state));
     }
-    if p.join.is_some() || p.santa.is_some() || p.desk.is_some() || p.gather.is_some() || p.results.is_some() {
+    if p.join.is_some() || p.santa.is_some() || p.desk.is_some() || p.queue.is_some() || p.gather.is_some() || p.results.is_some() {
         return Err("a wall pocket with another kit's part".into());
     }
     let c = o.get("counts").and_then(Value::as_object).ok_or("wall counts")?;
@@ -674,7 +816,7 @@ fn check_gather(p: &super::Pocket, g: &serde_json::Value) -> Result<(), String> 
     if p.state != if phase == "closed" { "ended" } else { "live" } {
         return Err(format!("a {} pocket's gather", p.state));
     }
-    if p.join.is_some() || p.santa.is_some() || p.desk.is_some() || p.wall.is_some() || p.results.is_some() {
+    if p.join.is_some() || p.santa.is_some() || p.desk.is_some() || p.queue.is_some() || p.wall.is_some() || p.results.is_some() {
         return Err("a gather pocket with another kit's part".into());
     }
     match o.get("title") {
@@ -1196,4 +1338,67 @@ pub(super) fn has_html(s: &str) -> bool {
     s.char_indices().any(|(i, c)| {
         c == '<' && s[i + 1..].chars().next().is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?'))
     })
+}
+
+/// Rigel's QA of #1493 at 92b24f24, finding 2: `check_split` is the Split costs card's only privacy
+/// gate, so it gets its own test.
+#[cfg(test)]
+mod split_card_tests {
+    use super::check_split;
+    use crate::server::smart_results::pocket::party_block;
+    use serde_json::{json, Value};
+
+    /// A live card shaped like the kit's host view: two members, one cost, the settle-up list.
+    fn card() -> Value {
+        json!({
+            "currency": {"code": "EUR", "symbol": "€", "minor": 2, "after": false},
+            "open_list": false,
+            "locked_at": null,
+            "ended": false,
+            "me": "m1",
+            "is_host": true,
+            "can": {"add": true, "lock": true, "edit_any": true},
+            "members": [
+                {"id": "m1", "name": "Oleks", "avatar": null, "joined": true, "paid": 2400, "share": 1200, "balance": 1200},
+                {"id": "m2", "name": "Ana", "avatar": "fox", "joined": true, "paid": 0, "share": 1200, "balance": -1200}
+            ],
+            "costs": [{"id": "c1", "what": "Dinner", "cents": 2400, "paid_by": "m1", "shares": {"m1": 1200, "m2": 1200}}],
+            "settle": [{"from": "m2", "to": "m1", "cents": 1200}],
+            "payments": [],
+            "total": {"cents": 2400, "count": 1},
+            "notices": [],
+            "summary": {"joined": 2, "people": 2, "costs": 1, "payments": 0},
+            "join": {"mode": "anywhere", "anywhere_url": "https://kwant.si/p/ABCD"}
+        })
+    }
+
+    fn check(part: Value) -> Result<(), String> {
+        let p = party_block("ABCD", crate::pocket::split::ID, "Lisbon trip", "live", part);
+        check_split(&p, p.split.as_ref().unwrap())
+    }
+
+    #[test]
+    fn a_split_card_passes_and_one_carrying_a_secret_or_31_members_fails() {
+        assert_eq!(check(card()), Ok(()));
+
+        // A PIN, a token or a guest's player id at depth: refused, whatever the nesting
+        for (k, put) in [
+            ("pin", "/members/1"),
+            ("token", "/join"),
+            ("player_id", "/costs/0/shares"),
+        ] {
+            let mut c = card();
+            c.pointer_mut(put).unwrap().as_object_mut().unwrap().insert(k.into(), json!("x"));
+            assert_eq!(check(c), Err(format!("a split part carrying {k}")), "{k} at {put}");
+        }
+
+        // 31 members, one over the kit's cap
+        let mut c = card();
+        c["members"] = Value::Array((1..=31).map(|i| json!({"id": format!("m{i}"), "name": format!("P{i}")})).collect());
+        assert_eq!(check(c), Err("split members".into()));
+        // 30 is fine
+        let mut c = card();
+        c["members"] = Value::Array((1..=30).map(|i| json!({"id": format!("m{i}"), "name": format!("P{i}")})).collect());
+        assert_eq!(check(c), Ok(()));
+    }
 }

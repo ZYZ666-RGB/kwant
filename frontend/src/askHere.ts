@@ -8,7 +8,31 @@ import { retryTargets, type RetryTarget } from './interruptions';
 import { runAgainId } from './routineRunAgain';
 
 /** What resolves an item. Servers with Lin's 22i part send it as `action`; older ones get it inferred. */
-export type AskAction = 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser' | 'tools' | 'run_again';
+export type AskAction = 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser' | 'tools' | 'run_again' | 'reply';
+
+/** The start of a reply that ended blocked on the person (`BLOCKED_PREFIX` in src/server/waiting.rs). */
+const BLOCKED_PREFIX = /^Blocked:\s/;
+
+/**
+ * bot-remembers-minors (d): a bot's reply that ended "Blocked: …" waiting for something only the person
+ * knows (opening hours, a price). The server lists it as a stop with Retry, but sending the same message
+ * again only gets the same answer: the person has to write back. A restart, a stall, an expired approval,
+ * a paused chain or a browser step is not one of these and keeps its own button.
+ */
+export function isBlockedOnPerson(item: { kind: string; retry?: unknown; human_step_id?: string | null; title?: string | null; summary?: string | null }): boolean {
+  if (item.kind !== 'stopped' || item.human_step_id) return false;
+  if (item.retry && typeof item.retry === 'object' && (item.retry as { type?: unknown }).type) return false;
+  return BLOCKED_PREFIX.test((item.summary ?? '').trim()) || BLOCKED_PREFIX.test((item.title ?? '').trim());
+}
+
+/** The composer's placeholder while a bot waits on the person's answer (bot-remembers-minors d). */
+/** Round 2 (Mira): on a phone the strip's primary button has about 192 px at 390, so a bot name over 12 characters
+ *  reads just "Answer" there (the card's header already names the bot). The aria-label keeps "Answer <bot>". */
+export const REPLY_NAME_MAX_PHONE = 12;
+export const replyButtonLabel = (bot: string, phone = false): string =>
+  phone && bot.trim().length > REPLY_NAME_MAX_PHONE ? ACTION_LABEL.reply : actionName('reply', bot);
+
+export const replyPlaceholder = (bot: string): string => `Answer ${bot.trim() || 'the bot'}…`;
 
 const ACTIONS: ReadonlySet<string> = new Set(['retry', 'continue', 'ask_again', 'answer', 'decide', 'browser']);
 
@@ -26,7 +50,7 @@ export const onStrip = (item: Pick<AwayItem, 'kind'>): boolean => item.kind !== 
  * browser step it waits on, or Retry (resend the person's message).
  */
 export function askAction(
-  item: Pick<AwayItem, 'kind' | 'retry' | 'human_step_id'> & { action?: unknown; task_id?: string | null; status?: string; routine_id?: unknown; fix_in?: unknown },
+  item: Pick<AwayItem, 'kind' | 'retry' | 'human_step_id'> & { action?: unknown; task_id?: string | null; status?: string; routine_id?: unknown; fix_in?: unknown; title?: string | null; summary?: string | null },
 ): AskAction | null {
   // 0.9.55 (#1262): a step whose fix is in Tools › MCP servers (the bot's tools for the site can't connect) opens Tools, never the browser
   if (item.kind === 'stopped' && item.human_step_id && item.fix_in === 'tools') return 'tools';
@@ -35,6 +59,8 @@ export function askAction(
   // A failed hand-off or run retries only through its board task (#700, Ada): no task_id, no Retry,
   // whatever the server says; the person asks the bot again in the thread.
   if (isHandOff(item) && !item.task_id && (item.action === 'retry' || item.action === undefined)) return null;
+  // A reply blocked on the person's answer: they answer in the chat, whatever the server's `action` says.
+  if (isBlockedOnPerson(item)) return 'reply';
   if (typeof item.action === 'string' && ACTIONS.has(item.action)) return item.action as AskAction;
   // A 22i server says "nothing resolves it" with an explicit null: only Done, clear it.
   if (item.action === null) return null;
@@ -67,6 +93,8 @@ export const ACTION_LABEL: Record<AskAction, string> = {
   browser: 'Open the browser step',
   tools: 'Open Tools',
   run_again: 'Run again',
+  // The strip shows "Answer <bot>" (actionName); this is the word without a name.
+  reply: 'Answer',
 };
 
 /** The pressed button's words while its request runs (only the actions that resolve the ask). */
@@ -94,6 +122,8 @@ export function askKind(item: Pick<AwayItem, 'kind' | 'status'>, action: AskActi
       return 'Browser step';
     case 'tools':
       return 'Tools step';
+    case 'reply':
+      return 'Waiting for your answer';
   }
   return failed(item) ? 'Failed' : 'Stuck';
 }
@@ -123,6 +153,8 @@ export function askHint(item: Pick<AwayItem, 'kind' | 'status'>, action: AskActi
       return `Do it in ${bot}’s browser, then press Done there.`;
     case 'tools':
       return 'Fix it in Tools, then press Done on its card in the chat.';
+    case 'reply':
+      return `Write it in the message box and send it. ${bot} carries on from there.`;
   }
   return `There’s no button for this one. Write to ${bot}, or clear it once it’s handled.`;
 }
@@ -149,6 +181,8 @@ export function actionName(action: AskAction, bot: string): string {
       return `Open Tools to fix ${bot}’s tools`;
     case 'run_again':
       return `Run ${bot}’s routine again`;
+    case 'reply':
+      return `Answer ${bot}`;
   }
 }
 

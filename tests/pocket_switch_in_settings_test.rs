@@ -75,8 +75,10 @@ fn santa_spec() -> Value {
     })
 }
 
+/// pocket-default-on: the default (nothing stored) is `on`, see tests/pocket_default_on_test.rs;
+/// `setup(false)` stores `off`, and Settings shows that as stored.
 #[tokio::test]
-async fn settings_shows_the_switch_off_by_default_and_every_kit() {
+async fn settings_shows_a_stored_off_and_every_kit() {
     let e = setup(false).await;
     let s = settings(&e).await;
     assert_eq!(s["pocket_apps"], json!("off"), "{s}");
@@ -86,7 +88,7 @@ async fn settings_shows_the_switch_off_by_default_and_every_kit() {
     for k in ["quiz", "santa"] {
         assert!(kits.contains(&k), "{k}: {kits:?}");
     }
-    assert_eq!(stored(&e).await, None, "GET writes nothing");
+    assert_eq!(stored(&e).await.as_deref(), Some("off"), "GET writes nothing");
 }
 
 #[tokio::test]
@@ -183,7 +185,8 @@ async fn a_save_without_pocket_apps_leaves_the_switch_alone() {
 }
 
 /// The guest port follows the saved switch without a restart (its own port 0), and the guest port
-/// never answers `/api/settings`.
+/// never answers `/api/settings`. pocket-default-on: it listens only while a pocket of a kit that
+/// is on exists, so a Santa is stored first.
 #[tokio::test]
 async fn the_guest_port_listens_after_the_save_without_a_restart() {
     use kwnt::{broker::PermissionBroker, config::Config, db::Database, pocket::listener, router::LayaRouter, server::AppState, tools::ToolRunner};
@@ -193,7 +196,26 @@ async fn the_guest_port_listens_after_the_save_without_a_restart() {
     let config = Config { data_dir: data.clone(), pocket_port: Some(0), browser_cdp_url: Some("http://127.0.0.1:9".into()), ..Config::default() };
     let state = AppState::new(config.clone(), db, ToolRunner::new(data.join("workspace")), PermissionBroker::new(), LayaRouter::new(config.laya_url.clone()));
     let app = kwnt::server::create_router(state.clone());
-    assert!(!listener::reconcile(&state).await, "off by default");
+    assert!(listener::reconcile(&state).await, "on by default");
+    assert!(state.pocket.listener.addr().is_none(), "no pocket, no open port");
+    let now = Utc::now();
+    state
+        .db
+        .pocket_insert(kwnt::db::pocket::NewPocket {
+            code: &kwnt::pocket::keys::new_code(),
+            kit: "santa",
+            title: "Office Secret Santa",
+            spec: "{}",
+            kit_state: "{}",
+            owner_kwant_id: None,
+            opens_at: None,
+            closes_at: None,
+            expires_at: None,
+            host_key_hash: "not-a-real-hash",
+            now,
+        })
+        .await
+        .unwrap();
     for (value, on) in [("santa", true), ("off", false), ("quiz,santa", true), ("", false)] {
         let (s, b) = person_on(&app, "POST", "/api/settings", Some(json!({ "pocket_apps": value }))).await;
         assert_eq!(s, StatusCode::OK, "{value:?}: {b}");

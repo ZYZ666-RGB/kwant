@@ -19,6 +19,7 @@ card_art: team
       <p class="jump-label" aria-hidden="true">Jump</p>
       {{jump:versions}}
       <ul class="jump">
+        <li><a href="#pocket-apps">Pocket apps</a></li>
         <li><a href="#discovery">Suggested routines</a></li>
         <li><a href="#new-teams">Hand-offs &amp; review</a></li>
         <li><a href="#performance">Performance &amp; audits</a></li>
@@ -38,6 +39,97 @@ card_art: team
     </div>
   </div>
 </nav>
+
+<section id="new-0103" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.10.3</p>
+      <h2>A Split costs pocket app for shared trip costs, and a + menu and a Pocket apps page for making pocket apps</h2>
+      <p>Split costs is a new pocket app: one link for the group, and kwant works out who pays whom. Making a pocket app now starts from the + menu, and a new Pocket apps page shows the ones running.</p>
+    </div>
+    <ul class="flist">
+      <li id="split-costs" class="span3"><h3>Split costs</h3><p>Ask a bot to <strong>split costs</strong> for a trip and it makes one link and a card in chat. Each person opens the link on their phone, with no account, taps their name, picks a creature and a PIN, and adds what they paid. kwant splits each cost equally and shows a short settle-up list, like <strong>4 payments square everyone</strong>. The host locks the trip when it's over, people mark payments paid, and when every payment is marked the card shows <strong>All settled</strong>. kwant only does the maths: it keeps names and costs, never bank details, and nobody pays through kwant.</p></li>
+      <li id="pocket-gallery" class="span3"><h3>New pocket app</h3><p>Tap <strong>+</strong> where you type a message and pick <strong>New pocket app</strong>. You see the pocket apps your kwant has on, like Quiz, Secret Santa and Sign-up, with a card on top to describe your own. Pick one, answer a few questions that already have an answer picked, and tap <strong>Make it</strong>: the bot in that chat makes it. The new <strong>Pocket apps</strong> page in the sidebar shows the ones running now and opens each one's chat.</p></li>
+      <li id="fixes-0103" class="span3"><h3>Smaller changes in 0.10.3</h3><p>Any bot answers "how do I…" questions about kwant from a manual built into kwant, with where to find it and a link, and says so instead of guessing when the manual doesn't cover it. An Agency / freelancer ready-made team. A Content creator ready-made team. A hand-off that a checker reviewed keeps the checker's sentence on its Inbox row. Bots know which pocket apps kwant has and which are on, so they use the ready-made one instead of making a page.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0102" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.10.2</p>
+      <h2>A Real estate ready-made team, and a Recruiting ready-made team</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0102" class="span3"><h3>Smaller changes in 0.10.2</h3><p>A Real estate ready-made team. A Recruiting ready-made team. A bot waiting for your answer offers Answer, not Retry; a delete goes through when you leave the page; the "New" tag no longer overlaps the message box. Bots leave what they notice outside their task in your Idea jar and carry on. A finished hand-off and its review show as one Inbox row with the result, and count once. With Dev mode on, a Frameworks card in Settings › This space shows each coding team's Framework, its steps and who does what. An Online shop ready-made team. A channel a bot creates shows in the sidebar right away.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0101" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.10.1</p>
+      <h2>Keep for your bot on a chat file, and proposed shared facts in the Inbox</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="fixes-0101">Smaller changes in 0.10.1</h3>
+        <p>Keep for your bot puts a chat file in Space docs, so every chat can read it. A bot's proposed shared fact shows in the Inbox with Confirm and Not true. A bot name may have spaces; its @handle drops them. A bot reading your file no longer posts a copy of it; memory search brings back fewer unrelated notes. "Pocket apps are off" names the page with the switch. A quiz guest page says "1 point" for a 1-point winner. A hand-off that fails on a provider error offers Retry. Bots can watch a video and read what is said in it.</p>
+      </div>
+      <div class="frame">{{shot:v0101-keep-file|kwant, ShopHelper's chat in the Rise & Crumb Bakery space. You wrote "Here's our price list for the counter." with price-list.csv (CSV · 277 B) attached; under the file tile is a "Keep for ShopHelper" button and the line "ShopHelper and your other bots can read it in any chat". ShopHelper replies that it can read the 12 prices in this chat, from the butter roll at €1.80 to the rye loaf at €6.50, and could quote them in any chat once you keep the file.}}</div>
+    </div>
+  </div>
+</section>
+
+<section id="new-010" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.10.0</p>
+      <h2>Pocket apps are on by default, and a Pocket apps switch in Settings</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="fixes-010">Smaller changes in 0.10.0</h3>
+        <p>Pocket apps are on by default. A Pocket apps switch in Settings. A Local services ready-made team. A failed hand-off has a Retry button in the Inbox. Telegram approvals name known tools in plain words. A saved note says what was saved.</p>
+      </div>
+      <div class="frame">{{shot:v0100-pocket-switch|kwant Settings, All spaces, the "Bots on their own" section, which applies to every space. Switches, all on: "Bots can use their own tools", "Pocket apps" (guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account), "Bots decide reversible choices themselves", "Bots work ahead while I'm away" and more.}}</div>
+    </div>
+  </div>
+</section>
+
+<section id="new-0962" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.9.62</p>
+      <h2>Say why grows as you type, and a plain answer no longer says “Not checked”, and a full checkpoint store keeps each task's newest run</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="fixes-0962">Smaller changes in 0.9.62</h3>
+        <p>Say why grows as you type. A full checkpoint store keeps each task's newest run. Hand-off results that fail to save are tried again. A bot waiting for a usage limit says "Back 16:42 · usage limit". A finished team job's hand-offs sit inside its Done row. Approval notifications say what the bot wants to do. A Deny leaves “✕ You said no” in the chat. A hand-off a usage limit stopped says so. The Inbox subtitle counts what waits on you. Documents take a CSV, and every bot can read them. The Docker image and the Mac app include ffmpeg.</p>
+      </div>
+      <div class="frame">{{shot:v0962-done-handoffs|kwant's Inbox, Done list: one team-job row, "Get the spring sale ready: have Ben compare tent supplier prices and Cody draft the sale email.", opened. It shows "Checked: 2 of 2 checks passed", the team's answer naming Ridgeline Supply's $5,480 for 40 tents and the drafted sale email, what the team did, and a Hand-offs section: Cody · Draft the spring sale email and Ben · Compare tent supplier prices, each with Open.}}</div>
+    </div>
+  </div>
+</section>
+
+<section id="new-0961" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.9.61</p>
+      <h2>A silent model says so after 3 minutes, and a long usage-limit wait is said in days</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="fixes-0961">Smaller changes in 0.9.61</h3>
+        <p>A busy bot says "No word from Claude" after 3 quiet minutes. Long usage-limit waits are given in days. On a phone, notices sit above the message box and photos show a preview. Question notifications lead with the choices. Find a note in a bot's Memory tab. Proposed shared facts wait for you to confirm them.</p>
+      </div>
+      <div class="frame">{{shot:v0961-phone-minors|kwant on a phone, Writer's direct chat in dark mode. You asked "Draft the spring sale flyer for the Ridgeline 2P. I'll send the tent photo next." and Writer replied "Sure, send the photo and I'll put it at the top of the flyer, with the 20% off line under it." Just above the message box, a notice reads "Researcher finished a task for Assistant", "“Count rain jackets in stock”: completed.", with an Open button. In the box, a chip for ridgeline-2p-sunset.jpg (50 KB) shows a small preview of a tent under a sunset.}}</div>
+    </div>
+  </div>
+</section>
 
 <section id="new-0960" class="fgroup">
   <div class="wrap">
@@ -1820,6 +1912,17 @@ card_art: team
       <li id="status-dots"><h3>Status dots</h3><p>The dot on each bot's avatar says what it's doing: green Available, a pulsing Working dot, amber Needs you, a hollow Queued ring or grey Can't run. Hovering or a screen reader gives the status in words.</p></li>
     </ul>
     <p class="section-foot"><a class="more-link" href="docs/browser.html#citations">Citations &amp; browsing docs →</a> <a class="more-link" href="docs/bots-and-teams.html#status-dots">Status dots →</a></p>
+  </div>
+</section>
+
+<section id="pocket-apps" class="fgroup alt" aria-labelledby="pocket-apps-title">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">Pocket apps</p>
+      <h2 id="pocket-apps-title">Quizzes, Secret Santas and sign-ups your bot runs live</h2>
+      <p>Ask a bot for a pub quiz or a sign-up sheet and you get a small app on your own box with a QR code. Guests join from their phone's browser with no account, and the bot runs it. On from 0.10.0; switch it off in Settings › All spaces › Bots.</p>
+    </div>
+    <p class="section-foot"><a class="more-link" href="pocket-apps.html">How Pocket apps work →</a></p>
   </div>
 </section>
 

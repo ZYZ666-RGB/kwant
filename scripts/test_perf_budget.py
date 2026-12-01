@@ -8,7 +8,9 @@
 - the CI step exists in the fresh-machine job, has no continue-on-error, and only "blocking" measures exit 1;
 - --judge re-judges a saved results file without a kwnt (how a doctored file proves a FAIL turns the step red);
 - the release profile (perf-release job) is judged against perf_budget.json's own "release" limits, never unjudged;
-  its limits are the median of 3 CI runs + 15%, rounded up; the job runs on PRs that touch the release build only.
+  its limits are the median of 3 CI runs + 15%, rounded up; the job runs on PRs that touch the release build only;
+- perf-debug-heap-budget (Nov 30): the debug build blocks on heap (the *_anon_mb rows) and only WARNs on total RSS
+  (its file pages are code size); release total RSS still blocks; a run without a memory split never crashes.
 """
 import json
 import os
@@ -179,9 +181,14 @@ class ShippedFiles(unittest.TestCase):
         self.assertTrue(step, "no Performance budget step in ci.yml")
         self.assertNotIn("continue-on-error", step.group(1))
 
-    def test_memory_cold_start_and_first_reply_block_and_the_browser_only_warns(self):
+    def test_heap_cold_start_and_first_reply_block_and_total_rss_and_the_browser_only_warn(self):
         data = json.loads((ROOT / "scripts" / "perf_budget.json").read_text())
-        self.assertEqual(pb.blocking_of(data), {"cold_start_s", "first_reply_s", "idle_rss_mb", "after_reply_rss_mb", "after_search_rss_mb"})
+        self.assertEqual(pb.blocking_of(data), {"cold_start_s", "first_reply_s", "idle_anon_mb", "after_reply_anon_mb", "after_search_anon_mb"})
+        # the heap limits are a few MB over main's highest median (35.8 / 36.0 / 50.0 MB on Nov 29-30), not a code-size counter
+        self.assertLessEqual(data["limits"]["idle_anon_mb"], 40)
+        self.assertLessEqual(data["limits"]["after_reply_anon_mb"], 40)
+        self.assertLessEqual(data["limits"]["after_search_anon_mb"], 56)
+        # Don't raise the total limits as a fix: they stay measured and printed, at the Nov 26 values
         # A2: a synced Find a tool copy may cost about 20 MB over idle, not the ~150 MB it did
         self.assertLessEqual(data["limits"]["after_search_rss_mb"], data["limits"]["idle_rss_mb"] + 20)
         self.assertLessEqual(data["limits"]["idle_rss_mb"], 132)
@@ -232,16 +239,116 @@ class JudgeASavedFile(unittest.TestCase):
                             "after_reply_rss_mb": [128.0, 128.1, 127.9], "after_search_rss_mb": [140.0, 141.0, 139.0],
                             "browser_launch_s": [9.3] * 5}}
 
-    def test_the_shipped_limits_pass_the_pr_numbers_and_fail_a_doctored_idle(self):
+    def test_the_shipped_limits_pass_the_pr_numbers_and_fail_a_doctored_heap(self):
         shipped = json.loads((ROOT / "scripts" / "perf_budget.json").read_text())
         self.assertEqual(self.run_main(self.samples([129.2, 127.9, 127.4]), shipped), 0)  # browser 9.3 s only WARNs
-        self.assertEqual(self.run_main(self.samples([166.3, 166.2, 166.4]), shipped), 1)
+        # debug total RSS over its limit only WARNs (code size); a heap over its limit fails
+        self.assertEqual(self.run_main(self.samples([166.3, 166.2, 166.4]), shipped), 0)
+        doctored = self.samples([129.2, 127.9, 127.4])
+        doctored["samples"]["idle_anon_mb"] = [60.0, 61.0, 59.0]
+        self.assertEqual(self.run_main(doctored, shipped), 1)
 
     def test_a_skipped_browser_in_the_saved_file_stays_skipped(self):
         results = self.samples([100.0] * 3)
         results["samples"]["browser_launch_s"] = [None] * 5
         results["browser_skip"] = "Chrome did not start"
         self.assertEqual(self.run_main(results, {"limits": LIMITS}), 0)
+
+
+class DebugJudgedOnHeap(unittest.TestCase):
+    """perf-debug-heap-budget (Nov 30): the debug build's total RSS grows with its code size (file pages of the debug
+    binary), so it only WARNs; the heap (RssAnon) blocks. The release build still blocks on total RSS."""
+
+    def shipped(self):
+        return json.loads((ROOT / "scripts" / "perf_budget.json").read_text())
+
+    def debug_rows(self, medians):
+        data = self.shipped()
+        return pb.judge(medians, data["limits"], blocking=pb.blocking_of(data))
+
+    def under(self, **over):
+        """Medians under every shipped debug limit, with `over` replacing some."""
+        medians = {k: v - 1 for k, v in self.shipped()["limits"].items()}
+        medians["browser_launch_s"] = None
+        medians.update(over)
+        return medians
+
+    def test_debug_total_rss_over_its_limit_with_the_heap_under_warns_and_exits_0(self):
+        # main e11f93cb (run 46372256635): after reply 132.24 MB > 132, heap 35.7 MB
+        rows = self.debug_rows(self.under(idle_rss_mb=132.39, after_reply_rss_mb=132.24, after_search_rss_mb=151.0,
+                                          idle_anon_mb=35.4, after_reply_anon_mb=35.7, after_search_anon_mb=49.4))
+        for key in ("idle_rss_mb", "after_reply_rss_mb", "after_search_rss_mb"):
+            self.assertEqual(status(rows, key), "WARN", key)
+        for key in ("idle_anon_mb", "after_reply_anon_mb", "after_search_anon_mb"):
+            self.assertEqual(status(rows, key), "PASS", key)
+        self.assertEqual(pb.exit_code(rows), 0)
+        self.assertIn("| WARN |", pb.summary_markdown(rows))
+
+    def test_a_heap_over_its_limit_fails_and_exits_1(self):
+        limits = self.shipped()["limits"]
+        for key in ("idle_anon_mb", "after_reply_anon_mb", "after_search_anon_mb"):
+            rows = self.debug_rows(self.under(**{key: limits[key] + 0.1}))
+            self.assertEqual(status(rows, key), "FAIL", key)
+            self.assertEqual(pb.exit_code(rows), 1, key)
+            # at the limit passes
+            self.assertEqual(pb.exit_code(self.debug_rows(self.under(**{key: limits[key]}))), 0, key)
+
+    def test_release_total_rss_over_its_limit_still_fails_and_exits_1(self):
+        release = pb.section_of(self.shipped(), "release")
+        self.assertEqual(pb.blocking_of(release), pb.DEFAULT_RELEASE_BLOCKING)  # unchanged: total RSS blocks
+        self.assertEqual(release["limits"]["idle_rss_mb"], 93.0)
+        self.assertEqual(release["limits"]["after_reply_rss_mb"], 93.0)
+        self.assertEqual(release["limits"]["after_search_rss_mb"], 108.0)
+        for key in ("idle_rss_mb", "after_reply_rss_mb", "after_search_rss_mb"):
+            medians = {k: v - 1 for k, v in release["limits"].items()}
+            medians[key] = release["limits"][key] + 0.5
+            rows = pb.judge(medians, release["limits"], blocking=pb.blocking_of(release))
+            self.assertEqual(status(rows, key), "FAIL", key)
+            self.assertEqual(pb.exit_code(rows), 1, key)
+        # the heap rows have no release limit: printed, never blocking
+        for key in ("idle_anon_mb", "after_reply_anon_mb", "after_search_anon_mb"):
+            self.assertNotIn(key, pb.blocking_of(release))
+
+    def test_a_run_with_no_split_never_crashes(self):
+        self.assertIsNone(pb.anon_of(None))
+        self.assertIsNone(pb.anon_of({"anon_mb": None, "file_mb": None}))
+        self.assertEqual(pb.anon_of({"anon_mb": 35.5, "file_mb": 95.0}), 35.5)
+        # a saved file whose memory_split readings are None (process gone, or no RssAnon): SKIP rows, no crash
+        results = {"samples": {"cold_start_s": [0.5] * 5, "first_reply_s": [0.05] * 5, "idle_rss_mb": [120.0] * 3},
+                   "memory_split": {"idle": [None, None, None], "after_reply": [{"anon_mb": None, "file_mb": None}] * 3,
+                                    "after_search": None}}
+        rows = self.debug_rows(pb.medians_of_results(results))
+        for key in ("idle_anon_mb", "after_reply_anon_mb", "after_search_anon_mb"):
+            self.assertEqual(status(rows, key), "SKIP", key)
+        self.assertEqual(pb.exit_code(rows), 0)
+        pb.table(rows), pb.summary_markdown(rows)
+        # and a file with no memory_split at all
+        self.assertIsNone(pb.medians_of_results({"samples": {}})["idle_anon_mb"])
+
+    def test_heap_samples_are_taken_from_the_split_of_an_older_results_file(self):
+        results = {"samples": {"idle_rss_mb": [131.3, 131.9, 132.4]},
+                   "memory_split": {"idle": [{"anon_mb": 34.6, "file_mb": 96.7}, {"anon_mb": 35.4, "file_mb": 96.5},
+                                             {"anon_mb": 36.0, "file_mb": 96.4}]}}
+        self.assertEqual(pb.medians_of_results(results)["idle_anon_mb"], 35.4)
+        # samples already in the file win over the split
+        results["samples"]["idle_anon_mb"] = [30.0, 30.0, 30.0]
+        self.assertEqual(pb.medians_of_results(results)["idle_anon_mb"], 30.0)
+
+    def test_the_red_main_run_e11f93cb_passes_the_new_gate_through_judge(self):
+        # run 46372256635's perf-results.json (memory part): red on Nov 30 with after reply 132.24 MB > 132
+        def split(*anon):
+            return [{"anon_mb": a, "file_mb": 96.5} for a in anon]
+        saved = {"profile": "debug",
+                 "samples": {"cold_start_s": [0.5] * 5, "first_reply_s": [0.05] * 5,
+                             "idle_rss_mb": [131.26171875, 131.96484375, 132.390625, None, None],
+                             "after_reply_rss_mb": [131.421875, 132.23828125, 132.5703125, None, None],
+                             "after_search_rss_mb": [146.5390625, 147.16015625, 147.078125, None, None]},
+                 "memory_split": {"idle": split(34.6, 35.4, 36.0), "after_reply": split(34.8, 35.7, 36.2),
+                                  "after_search": split(48.7, 49.4, 49.4)}}
+        rows = self.debug_rows(pb.medians_of_results(saved))
+        self.assertEqual(status(rows, "after_reply_rss_mb"), "WARN")
+        self.assertEqual(status(rows, "idle_anon_mb"), "PASS")
+        self.assertEqual(JudgeASavedFile.run_main(self, saved, self.shipped()), 0)
 
 
 RELEASE_LIMITS = {"cold_start_s": 0.4, "first_reply_s": 0.06, "idle_rss_mb": 80.0, "after_reply_rss_mb": 80.0,

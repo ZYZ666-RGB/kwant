@@ -346,7 +346,11 @@ impl McpToolSession {
                         } else {
                             match client.call_tool(&t.tool.name, arguments.clone()).await {
                                 Ok(r) if r.is_error => ("error", r.text),
-                                // 26h: files it returned are saved in the chat and named, never sent as base64
+                                // 26h: files it returned are saved in the chat and named, never sent as base64.
+                                // kwnt's own tools are not (bot-remembers-minors): read_attachment hands back
+                                // the person's own file, and a screenshot shares itself only when asked, so
+                                // nothing is posted as the bot's new file; the CLI's media hook skips them too
+                                Ok(r) if !super::media::saves_media_for(server) => ("ok", r.text),
                                 Ok(r) => ("ok", super::media::finish(&r, server, server_url, &t.tool.name, self.ctx.media.as_deref()).await),
                                 Err(e) => ("error", format!("Tool call failed: {e}")),
                             }

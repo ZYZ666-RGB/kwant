@@ -161,6 +161,10 @@ pub(crate) fn provider_name(url: &str) -> String {
     known.into()
 }
 
+/// How a turn's reply starts when a model call failed after the turn had run tools; the turn
+/// keeps what the tools did, but its result is that error (see [`TurnOutput::is_error`]).
+const FAILED_AFTER_TOOLS: &str = "⚠️ The model request failed after running tools: ";
+
 /// The reply for a model call that failed and doesn't fail over: one that never reached its
 /// provider names it and says what to check; any other keeps the provider's own words.
 fn failed_reply(e: &ApiError) -> String {
@@ -508,7 +512,7 @@ const DEFER_TOOLS_ABOVE_CHARS: usize = 12_000;
 const UPFRONT_TOOLS_CHARS: usize = 8_000;
 /// kwnt's own tools a turn always gets in full: talking to the person, memory, teammates, the
 /// browser and files. The rest (routines, bots, spaces, settings, …) are a lookup away.
-const CORE_SELF_TOOLS: [&str; 15] = [
+pub(crate) const CORE_SELF_TOOLS: [&str; 18] = [
     "ask_user",
     "search_history",
     "memory_add",
@@ -521,9 +525,14 @@ const CORE_SELF_TOOLS: [&str; 15] = [
     "browser_cite",
     "list_attachments",
     "read_attachment",
+    "watch_video",
     "share_file",
     "read_file",
     "list_dir",
+    // space-docs-for-every-bot: the prompt names it, so it is never a lookup away
+    "space_docs",
+    // kwant-help (kg2): the prompt names it for every "how do I" about kwant
+    "kwant_help",
 ];
 const FIND_TOOLS: &str = "kwnt_find_tools";
 const CALL_TOOL: &str = "kwnt_call_tool";
@@ -1445,11 +1454,7 @@ impl ApiDriver {
                 Ok(v) => v,
                 Err(e) if round == 0 => return Err(e),
                 Err(e) => {
-                    return Ok((
-                        format!("⚠️ The model request failed after running tools: {e}"),
-                        tokens,
-                        false,
-                    ))
+                    return Ok((format!("{FAILED_AFTER_TOOLS}{e}"), tokens, false))
                 }
             };
             let usage = Usage::parse(&reply["usage"]);
@@ -1709,8 +1714,13 @@ impl Driver for ApiDriver {
             if let Some(session) = session {
                 session.shutdown().await;
             }
-            let (text, tokens, streamed) = match outcome {
-                Ok(done) => done,
+            // #1480: a provider error that didn't fail over is the turn's result, flagged as an
+            // error, so a caller that must not take it for a reply (a hand-off) fails instead
+            let (text, tokens, streamed, is_error) = match outcome {
+                Ok((text, tokens, streamed)) => {
+                    let failed = text.starts_with(FAILED_AFTER_TOOLS);
+                    (text, tokens, streamed, failed)
+                }
                 Err(e) => {
                     let now = chrono::Utc::now();
                     match crate::profiles::classify(e.status, &e.message, now) {
@@ -1724,7 +1734,7 @@ impl Driver for ApiDriver {
                         }
                         _ => {
                             tracing::warn!(status = ?e.status, "model API call failed");
-                            (failed_reply(&e), 0, false)
+                            (failed_reply(&e), 0, false, true)
                         }
                     }
                 }
@@ -1749,6 +1759,7 @@ impl Driver for ApiDriver {
                     tokens_used: tokens,
                     usage,
                     model: Some(model.clone()),
+                    is_error,
                     ..Default::default()
                 });
             }
@@ -3251,6 +3262,29 @@ mod tests {
         let out = driver.stream_turn(turn("hi", vec![]), tx).await.unwrap();
         assert!(out.failure.is_none());
         assert_eq!(out.text, "⚠️ The model request failed: API returned 400: invalid_request_error: prompt is too long");
+    }
+
+    /// #1480: a status error that doesn't fail over (a 400) is the turn's result flagged as an
+    /// error, so a hand-off ends failed on it; a plain reply is never flagged.
+    #[tokio::test]
+    async fn a_provider_error_that_does_not_fail_over_is_flagged_as_an_error() {
+        let body = json!({"type": "error", "error": {"type": "invalid_request_error", "message": "messages.1: tool_use ids must be unique"}});
+        let (url, _) = mock(400, body).await;
+        let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url));
+        let (tx, mut rx) = mpsc::channel(64);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let out = driver.stream_turn(turn("hi", vec![]), tx).await.unwrap();
+        assert!(out.failure.is_none(), "a 400 doesn't fail over");
+        assert!(out.is_error, "a 400 is an error, not a reply: {}", out.text);
+        assert!(out.text.starts_with("⚠️ The model request failed: API returned 400"), "{}", out.text);
+
+        let reply = json!({"content": [{"type": "text", "text": "The card."}], "usage": {"input_tokens": 5, "output_tokens": 2}});
+        let (url, _) = mock(200, reply).await;
+        let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url));
+        let (tx, mut rx) = mpsc::channel(64);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let out = driver.stream_turn(turn("hi", vec![]), tx).await.unwrap();
+        assert_eq!((out.text.as_str(), out.is_error), ("The card.", false));
     }
 }
 

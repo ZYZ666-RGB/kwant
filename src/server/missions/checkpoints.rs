@@ -936,27 +936,57 @@ async fn prune(state: &AppState, c: &Checkpoint, why: &str) {
     }
 }
 
-/// Deletes blobs no manifest refers to, then prunes the oldest checkpoints (sparing each task's
-/// first `before_run`) while the store is over 2 GB. Caller holds STORE.
+/// Deletes blobs no manifest refers to, then prunes the oldest checkpoints (sparing what
+/// [`gc_exempt`] names) while the store is over 2 GB. Caller holds STORE.
 async fn gc(state: &AppState) {
+    gc_with_budget(state, TOTAL_MAX_BYTES).await
+}
+
+/// [`gc`] with the store's budget as a parameter, so a test can go over it with a few bytes.
+async fn gc_with_budget(state: &AppState, max_bytes: u64) {
     let blobs = root(state).join("blobs");
     loop {
         let all = state.db.all_checkpoints().await.unwrap_or_default();
         let manifests: Vec<String> = all.iter().filter(|c| !c.manifest_path.is_empty()).map(|c| c.manifest_path.clone()).collect();
         let dir = blobs.clone();
         let total = tokio::task::spawn_blocking(move || sweep_blobs(&dir, &manifests)).await.unwrap_or(0);
-        if total <= TOTAL_MAX_BYTES {
+        if total <= max_bytes {
             return;
         }
-        let mut firsts = BTreeSet::new();
-        for c in &all {
-            if c.kind == "before_run" && !firsts.iter().any(|(t, _): &(String, String)| *t == c.task_id) {
-                firsts.insert((c.task_id.clone(), c.id.clone()));
-            }
-        }
-        let Some(oldest) = all.iter().find(|c| !firsts.iter().any(|(_, id)| *id == c.id)) else { return };
+        let exempt = gc_exempt(&all);
+        // Everything left is exempt: stop, even if the store is still over budget
+        let Some(oldest) = all.iter().find(|c| !exempt.contains(c.id.as_str())) else { return };
         prune(state, oldest, "over the 2 GB total").await;
     }
+}
+
+/// The checkpoints the 2 GB total never prunes, per task: its first `before_run` (Skill Foundry's
+/// replay start, [`materialize_first`]), its newest `after_run` that didn't fail (the run
+/// [`materialize_run`] copies and [`has_run`] finds), and that run's own `before_run` (same claim
+/// and folder, not failed), which [`materialize_run`] builds the clean copy on: without it the
+/// copy holds only the paths the run changed. `all` is oldest first.
+fn gc_exempt(all: &[Checkpoint]) -> BTreeSet<&str> {
+    let mut keep = BTreeSet::new();
+    let mut seen_first = BTreeSet::new();
+    for c in all {
+        if c.kind == "before_run" && seen_first.insert(c.task_id.as_str()) {
+            keep.insert(c.id.as_str());
+        }
+    }
+    let mut seen_run = BTreeSet::new();
+    for after in all.iter().rev().filter(|c| c.kind == "after_run" && !c.failed()) {
+        if !seen_run.insert(after.task_id.as_str()) {
+            continue;
+        }
+        keep.insert(after.id.as_str());
+        let before = all.iter().rev().find(|c| {
+            c.task_id == after.task_id && c.kind == "before_run" && c.claim_id.is_some() && c.claim_id == after.claim_id && !c.failed() && c.folder == after.folder
+        });
+        if let Some(b) = before {
+            keep.insert(b.id.as_str());
+        }
+    }
+    keep
 }
 
 /// Removes unreferenced blobs and leftover temp files; returns the bytes still stored.
@@ -2168,5 +2198,130 @@ mod tests {
         let m = Manifest { files: vec![], skipped: vec![Skip { path: "x/".into(), why: "folder can't be read".into() }] };
         assert_eq!(not_vouched(&m, "x/y/z").as_deref(), Some("folder can't be read"));
         assert_eq!(not_vouched(&m, "xy"), None);
+    }
+
+    /// A store with real manifests and blobs, for [`gc_with_budget`].
+    async fn gc_state() -> (AppState, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::init(tmp.path()).await.unwrap();
+        let config = crate::config::Config { data_dir: tmp.path().to_path_buf(), ..crate::config::Config::default() };
+        let state = AppState::new(
+            config.clone(),
+            db,
+            crate::tools::ToolRunner::new(tmp.path().join("workspace")),
+            crate::broker::PermissionBroker::new(),
+            crate::router::LayaRouter::new(config.laya_url.clone()),
+        );
+        (state, tmp)
+    }
+
+    async fn gc_task(state: &AppState, title: &str) -> String {
+        let t = crate::db::missions::NewTask {
+            title: title.into(),
+            state: "backlog".into(),
+            priority: 1,
+            max_attempts: 3,
+            source_kind: "person".into(),
+            created_by: "person".into(),
+            ..Default::default()
+        };
+        state.db.create_task(&crate::db::spaces::SpaceId::default_space(), &t).await.unwrap().id
+    }
+
+    /// One checkpoint of `task` holding one 100-byte file of its own (none when `failed`).
+    async fn gc_put(state: &AppState, task: &str, kind: &str, claim: &str, failed: bool) -> String {
+        let id = new_id();
+        let folder = "/work/f".to_string();
+        let new = |manifest_path: String, error: Option<String>| NewCheckpoint {
+            id: id.clone(),
+            task_id: task,
+            mission_id: None,
+            kind,
+            claim_id: Some(claim),
+            turn_id: None,
+            attempt: 1,
+            manifest_path,
+            manifest_sha256: String::new(),
+            folder: folder.clone(),
+            files: if failed { 0 } else { 1 },
+            bytes: if failed { 0 } else { 100 },
+            skipped: 0,
+            git_head: None,
+            error,
+            created_by: "kwant",
+        };
+        if failed {
+            state.db.insert_checkpoint(&new(String::new(), Some("snapshot failed".into()))).await.unwrap();
+            return id;
+        }
+        let blobs = root(state).join("blobs");
+        std::fs::create_dir_all(&blobs).unwrap();
+        let body = format!("{id:<100}").into_bytes();
+        let sha = hex(&<sha2::Sha256 as sha2::Digest>::digest(&body));
+        std::fs::write(blobs.join(&sha), &body).unwrap();
+        let m = Manifest { files: vec![Entry { path: format!("{kind}-{claim}.txt"), sha256: sha, bytes: 100, mode: 0o644 }], skipped: vec![] };
+        let (path, _) = write_manifest(&root(state).join(task), &id, &m).unwrap();
+        state.db.insert_checkpoint(&new(path.to_string_lossy().into_owned(), None)).await.unwrap();
+        id
+    }
+
+    async fn gc_ids(state: &AppState, task: &str) -> Vec<String> {
+        state.db.checkpoints_of(task).await.unwrap().into_iter().map(|c| c.id).collect()
+    }
+
+    /// mission-checkpoint-keeps-latest: a busy task filling the store past its budget never prunes
+    /// a quiet task's newest usable `after_run` or the `before_run` its clean copy is built on; a
+    /// failed `after_run` isn't the one spared, and the busy task's oldest ones go first.
+    #[tokio::test]
+    async fn over_budget_keeps_each_tasks_newest_usable_run() {
+        let (state, _tmp) = gc_state().await;
+        let (a, b) = (gc_task(&state, "quiet").await, gc_task(&state, "busy").await);
+        // Quiet task A: run 1, run 2 (its newest usable run), run 3 whose after_run failed
+        let a1b = gc_put(&state, &a, "before_run", "a1", false).await;
+        let a1a = gc_put(&state, &a, "after_run", "a1", false).await;
+        let a2b = gc_put(&state, &a, "before_run", "a2", false).await;
+        let a2a = gc_put(&state, &a, "after_run", "a2", false).await;
+        let a3b = gc_put(&state, &a, "before_run", "a3", false).await;
+        let a3a = gc_put(&state, &a, "after_run", "a3", true).await;
+        // Busy task B: 6 newer runs
+        let mut bs = vec![];
+        for n in 1..=6 {
+            let claim = format!("b{n}");
+            bs.push(gc_put(&state, &b, "before_run", &claim, false).await);
+            bs.push(gc_put(&state, &b, "after_run", &claim, false).await);
+        }
+        // 17 files of 100 bytes against a budget of 1000
+        gc_with_budget(&state, 1000).await;
+
+        assert_eq!(gc_ids(&state, &a).await, vec![a1b.clone(), a2b.clone(), a2a.clone()], "A keeps its first before_run and its newest usable run, both halves");
+        assert!(!gc_ids(&state, &a).await.contains(&a3a), "a failed after_run is not the one spared");
+        assert!(!gc_ids(&state, &a).await.contains(&a1a) && !gc_ids(&state, &a).await.contains(&a3b));
+        // B: its first before_run is spared, then its oldest go until the store fits: a1 after_run,
+        // a3 before_run and B's bs[1..=5] free 700 bytes, leaving exactly 1000, so bs[6] stays
+        let mut b_left = vec![bs[0].clone()];
+        b_left.extend(bs[6..].iter().cloned());
+        assert_eq!(gc_ids(&state, &b).await, b_left, "B's oldest unspared checkpoints are pruned, and no more than needed");
+
+        // A's owner still sees a run and gets its clean copy, built on run 2's before_run
+        assert!(has_run(&state, &a).await);
+        let dest = _tmp.path().join("copy");
+        let copy = materialize_run(&state, &a, &dest).await.unwrap().unwrap();
+        assert_eq!(copy.after_run_id, a2a);
+        let a2b_at = state.db.get_checkpoint(&a2b).await.unwrap().unwrap().created_at;
+        assert_eq!(copy.from, a2b_at, "the copy's window starts at run 2's before_run");
+        assert!(dest.join("after_run-a2.txt").exists(), "the run's file is in the copy");
+    }
+
+    /// When everything left is spared, gc stops even though the store is still over its budget.
+    #[tokio::test]
+    async fn over_budget_stops_when_only_spared_checkpoints_are_left() {
+        let (state, _tmp) = gc_state().await;
+        let a = gc_task(&state, "only").await;
+        let first = gc_put(&state, &a, "before_run", "a1", false).await;
+        gc_put(&state, &a, "after_run", "a1", false).await;
+        let b2 = gc_put(&state, &a, "before_run", "a2", false).await;
+        let a2 = gc_put(&state, &a, "after_run", "a2", false).await;
+        gc_with_budget(&state, 0).await;
+        assert_eq!(gc_ids(&state, &a).await, vec![first, b2, a2]);
     }
 }

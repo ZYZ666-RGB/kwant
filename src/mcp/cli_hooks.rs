@@ -46,10 +46,8 @@ const HOOK_TIMEOUT_SECS: u64 = 5;
 /// tools for the bot, `kwnt_tools`, whose results kwnt already made).
 pub const MCP_MATCHER: &str = "^mcp__(?!kwnt(?:_tools)?__)";
 
-/// 26h D3: whether a server's tool results go through the media hook: every server but kwnt's own.
-pub fn saves_media_for(server: &str) -> bool {
-    !server.eq_ignore_ascii_case(super::RESERVED_SERVER_NAME) && !server.eq_ignore_ascii_case(super::SELF_SERVER_NAME)
-}
+// 26h D3: whether a server's tool results go through the media hook: every server but kwnt's own.
+pub use super::media::saves_media_for;
 
 /// 26h D3: how long the media hook's curl waits for kwnt (a delivery download takes up to 60 s);
 /// claude waits 5 s more. Past it the call goes on with claude's own output, nothing saved.

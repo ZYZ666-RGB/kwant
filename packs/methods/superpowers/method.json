@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "superpowers",
+  "name": "Superpowers",
+  "best_for": "Disciplined build loops: tests first, a review between tasks.",
+  "roles": [],
+  "stages": [],
+  "tracks": { "all": [], "fewer": null },
+  "detect": [],
+  "files_line": "Writes plans in your repo and builds in a worktree.",
+  "source": {
+    "repo": "https://github.com/obra/superpowers",
+    "version": "",
+    "commit": "",
+    "license": "MIT",
+    "attribution": "Jesse Vincent",
+    "trademark_note": "",
+    "telemetry_off_env": { "DO_NOT_TRACK": "1", "SUPERPOWERS_DISABLE_TELEMETRY": "true", "DISABLE_TELEMETRY": "1" }
+  },
+  "cost_line": null,
+  "available": false
+}

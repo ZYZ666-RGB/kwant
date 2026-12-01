@@ -168,8 +168,8 @@ async fn bot_names_get_readable_errors_on_create_and_rename() {
     assert_eq!((s, text.as_str()), (StatusCode::CONFLICT, "a bot called remy already exists in this space"));
     let (s, text) = refused(app, "POST", "/api/kwants", bot("  ")).await;
     assert_eq!((s, text.as_str()), (StatusCode::BAD_REQUEST, "a bot needs a name"));
-    let (s, text) = refused(app, "POST", "/api/kwants", bot("Two words")).await;
-    assert_eq!((s, text.as_str()), (StatusCode::BAD_REQUEST, "a bot name can't contain spaces or @"));
+    let (s, text) = refused(app, "POST", "/api/kwants", bot("me@home")).await;
+    assert_eq!((s, text.as_str()), (StatusCode::BAD_REQUEST, "a bot name can't contain @"));
 
     let other = new_bot(app, "spc_default", "Otto").await;
     let (s, text) = refused(app, "PUT", &format!("/api/kwants/{other}"), bot("REMY")).await;
@@ -201,4 +201,32 @@ async fn channel_names_get_readable_errors() {
     let b_lead = new_bot(app, &b, "Bea").await;
     let in_b = json!({"name": "ops", "lead_kwant_id": b_lead, "member_kwants": [b_lead], "routing_mode": "auto"});
     ok(app, "POST", &format!("/api/channels?space={b}"), Some(in_b)).await;
+}
+
+/// display-name-spaces: a bot name keeps its spaces as typed (trimmed, inner runs collapsed), and
+/// its @handle drops them ("Shop helper" answers to @ShopHelper). A name whose handle another bot
+/// in the space already answers to is a 409 that names the handle; another space may use it.
+#[tokio::test]
+async fn a_bot_name_may_have_spaces_and_its_handle_must_be_free() {
+    let (app, _tmp) = setup().await;
+    let app = &app;
+    let shop = ok(app, "POST", "/api/kwants", Some(bot("  Shop   helper "))).await;
+    assert_eq!(shop["name"], "Shop helper");
+
+    let (s, text) = refused(app, "POST", "/api/kwants", bot("ShopHelper")).await;
+    assert_eq!((s, text.as_str()), (StatusCode::CONFLICT, "another bot in this space already answers to @ShopHelper"));
+    let (s, text) = refused(app, "POST", "/api/kwants", bot("shop Helper")).await;
+    assert_eq!((s, text.as_str()), (StatusCode::CONFLICT, "a bot called shop Helper already exists in this space"));
+
+    // Renaming to a spaced name works, and renaming a bot to its own handle's other spelling is
+    // not a clash with itself
+    let otto = new_bot(app, "spc_default", "Otto").await;
+    let renamed = ok(app, "PUT", &format!("/api/kwants/{otto}"), Some(bot("Otto Two"))).await;
+    assert_eq!(renamed["name"], "Otto Two");
+    ok(app, "PUT", &format!("/api/kwants/{otto}"), Some(bot("OttoTwo"))).await;
+    let (s, text) = refused(app, "PUT", &format!("/api/kwants/{otto}"), bot("shop helper")).await;
+    assert_eq!((s, text.as_str()), (StatusCode::CONFLICT, "a bot called shop helper already exists in this space"));
+
+    let b = new_space(app, "Side").await;
+    new_bot(app, &b, "ShopHelper").await;
 }

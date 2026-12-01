@@ -58,7 +58,7 @@ const key = async (el, k) => {
 };
 // A controlled React input: set the DOM value past React's tracker, then fire `input`.
 const type = async (input, text) => {
-  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, text);
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, text);
   input.dispatchEvent(new window.Event('input', { bubbles: true }));
   await settle();
 };
@@ -137,7 +137,7 @@ test('29p: Say why opens a focused, labelled field; its button denies and tells 
   assert.equal(sayWhy(host).getAttribute('aria-expanded'), 'true');
   const form = host.querySelector('[data-approval-why]');
   assert.equal(sayWhy(host).getAttribute('aria-controls'), form.id);
-  const input = form.querySelector('input');
+  const input = form.querySelector('[data-approval-why-text]');
   assert.equal(document.activeElement, input, 'opening it focuses the field');
   assert.equal(input.getAttribute('aria-label'), 'Tell TechLead why you’re denying this');
   assert.equal(input.getAttribute('placeholder'), 'What should it do instead?');
@@ -154,7 +154,7 @@ test('29p: an empty field sends a plain deny; 501 chars are cut to 500', async (
   await click(sayWhy(host));
   await click(host.querySelector('[data-approval-deny-why]'));
   assert.deepEqual(calls.pop(), ['ap1', 'deny', undefined]);
-  const input = host.querySelector('[data-approval-why] input');
+  const input = host.querySelector('[data-approval-why] [data-approval-why-text]');
   await type(input, 'z'.repeat(501));
   assert.equal(input.value.length, 500, 'the field holds at most 500');
   await click(host.querySelector('[data-approval-deny-why]'));
@@ -164,7 +164,7 @@ test('29p: an empty field sends a plain deny; 501 chars are cut to 500', async (
 test('29p: Escape closes the field and gives focus back to Say why', async () => {
   const host = await mount(m.ModernApprovalCard, { approval: pr(), onResolve() {} });
   await click(sayWhy(host));
-  await key(host.querySelector('[data-approval-why] input'), 'Escape');
+  await key(host.querySelector('[data-approval-why] [data-approval-why-text]'), 'Escape');
   assert.equal(host.querySelector('[data-approval-why]'), null);
   assert.equal(document.activeElement, sayWhy(host));
   assert.equal(sayWhy(host).getAttribute('aria-expanded'), 'false');
@@ -174,7 +174,7 @@ test('29p: no bot name says "the bot"', async () => {
   const host = await mount(m.ModernApprovalCard, { approval: { id: 'n1', tool_name: 'write_file', details: { path: '/tmp/a.txt' } }, onResolve() {} });
   await click(sayWhy(host));
   assert.match(host.querySelector('[data-approval-deny-why]').textContent, /^Deny and tell the bot$/);
-  assert.equal(host.querySelector('[data-approval-why] input').getAttribute('aria-label'), 'Tell the bot why you’re denying this');
+  assert.equal(host.querySelector('[data-approval-why] [data-approval-why-text]').getAttribute('aria-label'), 'Tell the bot why you’re denying this');
 });
 
 test('29p: not on a waiting card, not on the production-floor card', () => {
@@ -197,7 +197,34 @@ test('29p: the Inbox/Away card passes the reason through to its resolve', async 
   const noop = () => {};
   const host = await mount(m.AwayView, { data, loading: false, error: null, now: Date.parse('2026-11-05T08:05:00Z'), onRefresh: noop, onOpen: noop, onAnswer: noop, onResolve: (it, d, wb, reason) => calls.push([it.id, d, wb, reason]) });
   await click(sayWhy(host));
-  await type(host.querySelector('[data-approval-why] input'), 'Ask me after lunch');
+  await type(host.querySelector('[data-approval-why] [data-approval-why-text]'), 'Ask me after lunch');
   await submit(host.querySelector('[data-approval-why]'));
   assert.deepEqual(calls, [['ap1', 'deny', undefined, 'Ask me after lunch']]);
+});
+
+test('phone-day-minors: Say why is a box that grows; Enter sends once, Shift+Enter adds a line', async () => {
+  const calls = [];
+  const host = await mount(m.ModernApprovalCard, { approval: pr(), onResolve: (...a) => calls.push(a) });
+  await click(sayWhy(host));
+  const box = host.querySelector('[data-approval-why-text]');
+  assert.equal(box.tagName, 'TEXTAREA');
+  assert.equal(box.getAttribute('rows'), '1');
+  assert.equal(box.getAttribute('enterkeyhint'), 'send');
+  const cls = box.className.split(/\s+/);
+  for (const c of ['resize-none', 'overflow-y-auto', 'max-h-[116px]', 'sm:max-h-[56px]', 'min-h-[44px]', 'sm:min-h-[36px]']) assert.ok(cls.includes(c), c);
+  await type(box, 'Not until I check the budget with finance.');
+  box.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }));
+  await settle();
+  assert.deepEqual(calls, [], 'Shift+Enter does not send');
+  box.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await settle();
+  assert.deepEqual(calls, [['ap1', 'deny', { reason: 'Not until I check the budget with finance.' }]]);
+});
+
+test('phone-day-minors: a stacked card lets the box grow to 4 lines at every width', async () => {
+  const host = await mount(m.ModernApprovalCard, { approval: pr(), onResolve() {}, stackWhy: true });
+  await click(sayWhy(host));
+  const cls = host.querySelector('[data-approval-why-text]').className.split(/\s+/);
+  assert.ok(cls.includes('sm:max-h-[96px]'));
+  assert.ok(!cls.includes('sm:max-h-[56px]'));
 });

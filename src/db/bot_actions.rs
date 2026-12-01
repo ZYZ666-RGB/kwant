@@ -2,6 +2,11 @@
 //! and what Undo needs. A change applies at once (`applied`) and keeps a snapshot of what it
 //! replaced; the person can undo it (`undone`). Deletions only file a request (`pending`) that
 //! the person confirms (`confirmed`) or declines (`declined`).
+//!
+//! kg3a: a bot can also propose a plan (`bot_plans`): several changes on one card that apply
+//! together when the person taps Apply and go back together with one Undo all. Each step is a
+//! `bot_actions` row with `plan_id`/`plan_step`; a step the plan will run waits as `pending` with
+//! the call in `plan_call`, and becomes an ordinary `applied` row when it runs.
 
 use super::models::{Message, MessageExtra, NewMessage};
 use super::spaces::SpaceId;
@@ -42,6 +47,62 @@ pub struct BotAction {
     pub message_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub resolved_at: Option<DateTime<Utc>>,
+    /// kg3a: the plan this change is a step of, and its place in it (1-based).
+    pub plan_id: Option<String>,
+    pub plan_step: Option<i64>,
+    /// kg3a: what a planned step will run, `{"tool", "args"}` (JSON); set only while the step
+    /// waits for the plan's Apply. A destructive step of a plan has none: it is its own request.
+    #[serde(skip)]
+    pub plan_call: Option<String>,
+}
+
+/// kg3a: statuses of a plan.
+pub const PLAN_STATUSES: [&str; 6] = ["proposed", "applying", "applied", "undoing", "undone", "declined"];
+
+/// Most steps one plan may have.
+pub const MAX_PLAN_STEPS: usize = 10;
+
+/// kg3a: several changes a bot proposed on one card (`bot_plans`); its steps are `bot_actions`
+/// rows with this `plan_id`.
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct BotPlan {
+    pub id: String,
+    pub space_id: String,
+    pub kwant_id: String,
+    pub turn_id: Option<String>,
+    pub channel_id: Option<String>,
+    pub direct_kwant_id: Option<String>,
+    pub thread_id: Option<String>,
+    /// One sentence for the card ("I'll make 3 bots and 2 routines").
+    pub summary: String,
+    pub status: String,
+    pub message_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub resolved_at: Option<DateTime<Utc>>,
+}
+
+/// A plan to record; the id and time are set on insert. The chat fields say where its card goes.
+#[derive(Debug, Clone, Default)]
+pub struct NewBotPlan {
+    pub space_id: String,
+    pub kwant_id: String,
+    pub turn_id: Option<String>,
+    pub channel_id: Option<String>,
+    pub direct_kwant_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub summary: String,
+}
+
+/// One step the plan will run when the person applies it.
+#[derive(Debug, Clone)]
+pub struct NewPlanStep {
+    /// Its place in the plan as the bot gave it (1-based); a plan's own requests take the others.
+    pub step: i64,
+    pub action: String,
+    pub target_kind: String,
+    pub summary: String,
+    /// `{"tool", "args"}`
+    pub call: serde_json::Value,
 }
 
 fn as_json<S: serde::Serializer>(raw: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
@@ -78,6 +139,7 @@ pub struct NewBotAction {
 }
 
 const GET: &str = "SELECT * FROM bot_actions WHERE id = ?";
+const GET_PLAN: &str = "SELECT * FROM bot_plans WHERE id = ?";
 
 impl Database {
     pub(super) async fn migrate_bot_actions(&self) -> Result<(), DbError> {
@@ -104,18 +166,51 @@ impl Database {
             "CREATE INDEX IF NOT EXISTS bot_actions_by_space ON bot_actions (space_id, created_at)",
             "CREATE INDEX IF NOT EXISTS bot_actions_by_turn ON bot_actions (turn_id)",
             "CREATE INDEX IF NOT EXISTS bot_actions_by_target ON bot_actions (target_kind, target_id)",
+            // kg3a: plans (add-only)
+            "CREATE TABLE IF NOT EXISTS bot_plans (
+                id TEXT PRIMARY KEY,
+                space_id TEXT NOT NULL,
+                kwant_id TEXT NOT NULL,
+                turn_id TEXT,
+                channel_id TEXT,
+                direct_kwant_id TEXT,
+                thread_id TEXT,
+                summary TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('proposed', 'applying', 'applied', 'undoing', 'undone', 'declined')),
+                message_id TEXT,
+                created_at TIMESTAMP NOT NULL,
+                resolved_at TIMESTAMP
+            )",
         ] {
             sqlx::query(stmt).execute(&self.pool).await?;
         }
+        for (col, ty) in [("plan_id", "TEXT"), ("plan_step", "INTEGER"), ("plan_call", "TEXT")] {
+            let has: Option<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info('bot_actions') WHERE name = ?")
+                .bind(col)
+                .fetch_optional(&self.pool)
+                .await?;
+            if has.is_none() {
+                sqlx::query(&format!("ALTER TABLE bot_actions ADD COLUMN {col} {ty}")).execute(&self.pool).await?;
+            }
+        }
+        sqlx::query("CREATE INDEX IF NOT EXISTS bot_actions_by_plan ON bot_actions (plan_id, plan_step)").execute(&self.pool).await?;
         Ok(())
     }
 
     /// How many changes the turn has made; a turn without an id counts the agent's last 10 minutes.
+    /// A plan counts as one change, however many steps it has (kg3a).
     pub async fn bot_actions_in_turn(&self, kwant_id: &str, turn_id: Option<&str>) -> Result<i64, DbError> {
         let (n,): (i64,) = match turn_id {
-            Some(t) => sqlx::query_as("SELECT COUNT(*) FROM bot_actions WHERE turn_id = ?").bind(t).fetch_one(&self.pool).await?,
+            Some(t) => {
+                sqlx::query_as("SELECT COUNT(DISTINCT COALESCE(plan_id, id)) FROM bot_actions WHERE turn_id = ?")
+                    .bind(t)
+                    .fetch_one(&self.pool)
+                    .await?
+            }
             None => {
-                sqlx::query_as("SELECT COUNT(*) FROM bot_actions WHERE kwant_id = ? AND turn_id IS NULL AND created_at > ?")
+                sqlx::query_as(
+                    "SELECT COUNT(DISTINCT COALESCE(plan_id, id)) FROM bot_actions WHERE kwant_id = ? AND turn_id IS NULL AND created_at > ?",
+                )
                     .bind(kwant_id)
                     .bind(Utc::now() - chrono::Duration::minutes(10))
                     .fetch_one(&self.pool)
@@ -229,6 +324,168 @@ impl Database {
     pub async fn retarget_bot_action(&self, id: &str, target_id: &str) -> Result<(), DbError> {
         sqlx::query("UPDATE bot_actions SET target_id = ? WHERE id = ?").bind(target_id).bind(id).execute(&self.pool).await?;
         Ok(())
+    }
+
+    /// Records a plan with its steps (`pending`, in order) and the chat message that shows it
+    /// (built by `card`), in one transaction.
+    pub async fn record_bot_plan(
+        &self,
+        new: &NewBotPlan,
+        steps: &[NewPlanStep],
+        card: impl FnOnce(&BotPlan, &[BotAction]) -> Option<(NewMessage, MessageExtra)>,
+    ) -> Result<(BotPlan, Vec<BotAction>, Option<Message>), DbError> {
+        let mut tx = self.pool.begin().await?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now();
+        sqlx::query(
+            "INSERT INTO bot_plans (id, space_id, kwant_id, turn_id, channel_id, direct_kwant_id, thread_id, summary, status, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?)",
+        )
+        .bind(&id)
+        .bind(&new.space_id)
+        .bind(&new.kwant_id)
+        .bind(&new.turn_id)
+        .bind(&new.channel_id)
+        .bind(&new.direct_kwant_id)
+        .bind(&new.thread_id)
+        .bind(&new.summary)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        for step in steps {
+            sqlx::query(
+                "INSERT INTO bot_actions (id, space_id, kwant_id, turn_id, channel_id, direct_kwant_id, thread_id, action,
+                     target_kind, summary, status, created_at, plan_id, plan_step, plan_call)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(&new.space_id)
+            .bind(&new.kwant_id)
+            .bind(&new.turn_id)
+            .bind(&new.channel_id)
+            .bind(&new.direct_kwant_id)
+            .bind(&new.thread_id)
+            .bind(&step.action)
+            .bind(&step.target_kind)
+            .bind(&step.summary)
+            .bind(now)
+            .bind(&id)
+            .bind(step.step)
+            .bind(step.call.to_string())
+            .execute(&mut *tx)
+            .await?;
+        }
+        let mut plan = sqlx::query_as::<_, BotPlan>(GET_PLAN).bind(&id).fetch_one(&mut *tx).await?;
+        let rows = sqlx::query_as::<_, BotAction>("SELECT * FROM bot_actions WHERE plan_id = ? ORDER BY plan_step")
+            .bind(&id)
+            .fetch_all(&mut *tx)
+            .await?;
+        let mut message = None;
+        if let Some((msg, extra)) = card(&plan, &rows) {
+            let saved = super::insert_message_on(&mut tx, &msg, &extra).await?;
+            sqlx::query("UPDATE bot_plans SET message_id = ? WHERE id = ?").bind(&saved.id).bind(&id).execute(&mut *tx).await?;
+            plan = sqlx::query_as::<_, BotPlan>(GET_PLAN).bind(&id).fetch_one(&mut *tx).await?;
+            message = Some(saved);
+        }
+        tx.commit().await?;
+        Ok((plan, rows, message))
+    }
+
+    pub async fn get_bot_plan(&self, id: &str) -> Result<Option<BotPlan>, DbError> {
+        Ok(sqlx::query_as::<_, BotPlan>(GET_PLAN).bind(id).fetch_optional(&self.pool).await?)
+    }
+
+    /// A plan's steps in plan order, its destructive requests included.
+    pub async fn bot_plan_steps(&self, plan_id: &str) -> Result<Vec<BotAction>, DbError> {
+        Ok(sqlx::query_as::<_, BotAction>("SELECT * FROM bot_actions WHERE plan_id = ? ORDER BY plan_step, rowid")
+            .bind(plan_id)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// Moves a plan from `from` to `to`; `false` when it wasn't in `from` (a second tap lost).
+    pub async fn resolve_bot_plan(&self, id: &str, from: &str, to: &str) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE bot_plans SET status = ?, resolved_at = ? WHERE id = ? AND status = ?")
+            .bind(to)
+            .bind(Utc::now())
+            .bind(id)
+            .bind(from)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Marks an action as step `step` of `plan_id` (a plan's destructive request, recorded by its tool).
+    pub async fn tag_bot_action_plan(&self, id: &str, plan_id: &str, step: i64) -> Result<(), DbError> {
+        sqlx::query("UPDATE bot_actions SET plan_id = ?, plan_step = ? WHERE id = ?").bind(plan_id).bind(step).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Turns a planned step that ran into an ordinary change: what it changed, before and after,
+    /// and the time it ran (so "newer change" checks see the real order). `None` when the step was
+    /// no longer waiting.
+    pub async fn fill_planned_bot_action(
+        &self,
+        id: &str,
+        target_id: Option<&str>,
+        summary: &str,
+        before: Option<&serde_json::Value>,
+        after: Option<&serde_json::Value>,
+        status: &str,
+    ) -> Result<Option<BotAction>, DbError> {
+        let done = sqlx::query(
+            "UPDATE bot_actions SET target_id = ?, summary = ?, before = ?, after = ?, status = ?, created_at = ?, plan_call = NULL
+             WHERE id = ? AND status = 'pending' AND plan_call IS NOT NULL",
+        )
+        .bind(target_id)
+        .bind(summary)
+        .bind(before.map(|v| v.to_string()))
+        .bind(after.map(|v| v.to_string()))
+        .bind(status)
+        .bind(Utc::now())
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        if done.rows_affected() != 1 {
+            return Ok(None);
+        }
+        self.get_bot_action(id).await
+    }
+
+    /// A planned step that couldn't run, or that the person declined: `declined`, with `reason`
+    /// (when given) in its details. `false` when the step was no longer waiting.
+    pub async fn decline_planned_bot_action(&self, id: &str, reason: Option<&str>) -> Result<bool, DbError> {
+        let after = reason.map(|r| serde_json::json!({ "reason": r }).to_string());
+        let done = sqlx::query(
+            "UPDATE bot_actions SET status = 'declined', resolved_at = ?, after = COALESCE(?, after)
+             WHERE id = ? AND status = 'pending' AND plan_call IS NOT NULL",
+        )
+        .bind(Utc::now())
+        .bind(after)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Like [`Self::newer_bot_action`], but leaving out the steps of `plan_id`: Undo all puts those
+    /// back first, newest first.
+    pub async fn newer_bot_action_outside_plan(&self, a: &BotAction, plan_id: &str) -> Result<Option<BotAction>, DbError> {
+        Ok(sqlx::query_as::<_, BotAction>(
+            "SELECT * FROM bot_actions WHERE target_kind = ? AND target_id IS ? AND status = 'applied' AND id != ?
+               AND plan_id IS NOT ?
+               AND (created_at > ? OR (created_at = ? AND rowid > (SELECT rowid FROM bot_actions WHERE id = ?)))
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(&a.target_kind)
+        .bind(&a.target_id)
+        .bind(&a.id)
+        .bind(plan_id)
+        .bind(a.created_at)
+        .bind(a.created_at)
+        .bind(&a.id)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     /// Why a kwant can't be removed without losing anything, or `None` when it can: it leads a
@@ -413,6 +670,7 @@ pub(super) async fn purge_kwant(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, id
         "DELETE FROM mcp_suggestions WHERE kwant_id = ?1 OR direct_kwant_id = ?1",
         "DELETE FROM hire_proposals WHERE kwant_id = ?1 OR direct_kwant_id = ?1",
         "DELETE FROM bot_actions WHERE direct_kwant_id = ?1",
+        "DELETE FROM bot_plans WHERE direct_kwant_id = ?1",
         "DELETE FROM routine_runs WHERE routine_id IN (SELECT id FROM routines WHERE kwant_id = ?1)",
         "DELETE FROM routines WHERE kwant_id = ?1",
         "DELETE FROM kwant_memories WHERE kwant_id = ?1",

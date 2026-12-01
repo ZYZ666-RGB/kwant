@@ -43,6 +43,13 @@ A Tauri v2 shell around kwant. The app links the `kwnt` crate and runs the same 
   the bundled pages can call the app's commands (`capabilities/connect.json`, and each command
   checks the page itself); a server's pages can call none. The log masks `kwnt_token` values and
   the fragment of any address. Commands: `src/connect.rs`.
+- **ffmpeg:** the app ships its own `ffmpeg` and `ffprobe` next to its executable
+  (`Contents/MacOS/`, Tauri `externalBin` in `tauri.macos.conf.json`) and FFmpeg's license as
+  `Contents/Resources/LICENSE-ffmpeg.txt`, so bots can look inside videos on a Mac without Homebrew.
+  kwant's `video::tools()` takes them before PATH and Homebrew. They are FFmpeg from the pinned,
+  sha256-checked release tarball, LGPL, universal, with only the formats kwant reads, built by
+  `packaging/ffmpeg/mac.sh` (mac.yml builds them before the app; `binaries/` is not committed).
+  On Linux the .deb recommends the system's `ffmpeg` and the AppImage uses the one on PATH.
 - `kwant --check` starts kwant headless on a free port with a throwaway data dir, waits for
   `/api/health` and exits 0. CI runs it on the built app.
 
@@ -65,6 +72,7 @@ of the `kwnt` crate.
 ```sh
 (cd ../../frontend && npm ci && npm run build)   # kwnt embeds frontend/dist
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
+brew install nasm && ../../packaging/ffmpeg/mac.sh binaries   # the app's own ffmpeg/ffprobe (below)
 tiffutil -cathidpicheck dmg/background.png dmg/background@2x.png -out dmg/background.tiff
 npx @tauri-apps/cli@2 build --target universal-apple-darwin --bundles app,dmg
 ```

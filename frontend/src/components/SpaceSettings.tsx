@@ -41,6 +41,7 @@ import { ImportError, ImportRecord, downloadExport, importApi, importErrorText }
 import { memberIdsOf, type Channel, type Kwant, type Team } from './Sidebar';
 import { SpaceApprovalsSetting } from './ApprovalsSetting';
 import { DevModeSettings } from './DevModeSettings';
+import { FrameworkSettings } from './FrameworkSettings';
 import { SpaceDocsTab } from './SpaceDocsTab';
 
 import type { AppSettingsPage, AppsSection, SettingsScope, SpaceSettingsTab } from '../nav';
@@ -102,6 +103,8 @@ interface Props {
   teams: Team[];
   /** Changes to focus "Sign in with Claude" in Apps & accounts. */
   focusClaudeSignIn?: number;
+  /** keep-file-for-bot: bumped to put focus on Documents' Add button (from a chat's "Keep files for <bot>"). */
+  docsFocusAdd?: number;
   onProfilesChanged?: (profiles: Profile[]) => void;
   pendingSkills?: Record<string, number>;
   onSpaceSaved: (space: Space) => void;
@@ -374,7 +377,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
               )}
               {tab === 'bots' && <BotsTab {...tp} />}
               {tab === 'teams' && <TeamsTab {...p} />}
-              {tab === 'docs' && <SpaceDocsTab key={space.id} spaceId={space.id} spaceName={space.name} isPhone={p.isPhone} />}
+              {tab === 'docs' && <SpaceDocsTab key={space.id} spaceId={space.id} spaceName={space.name} isPhone={p.isPhone} focusAdd={p.docsFocusAdd} />}
               {tab === 'skills' && <SkillsTab {...p} />}
               {tab === 'routines' && <RoutinesPanel kwants={p.kwants} channels={p.channels} focus={p.routineFocus} onOpenSettings={toApp} onOpenRunResult={p.onOpenRunResult} onOpenRunCard={p.onOpenRunCard} />}
               {tab === 'import' && <ImportTab {...tp} />}
@@ -492,7 +495,7 @@ const ImportTab: React.FC<TabProps> = ({ space, kwants, onOpenImport, onImported
   );
 };
 
-const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSaved, onArchived, onApprovalsChanged }) => {
+const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSaved, onArchived, onApprovalsChanged, onNewTeam }) => {
   const [name, setName] = useState(space.name);
   const [icon, setIcon] = useState(space.icon);
   // "amber" from the server shows as its swatch.
@@ -545,6 +548,8 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
     <>
       {/* First: the one setting here that changes what the bots do (name and icon are set once). */}
       <DevModeSettings key={`dev-${space.id}`} spaceId={space.id} spaceName={space.name} approvals={space.approvals} teams={devTeamRefs(teams, kwants)} />
+      {/* df6a: how each coding team builds, under Dev mode and only while it is on. */}
+      <FrameworkSettings key={`fw-${space.id}`} spaceId={space.id} teams={teams} bots={kwants} onNewTeam={onNewTeam} />
 
       <form onSubmit={save} {...editorProps(dirty)} className={`${card} p-4 space-y-4`}>
         <div className="flex items-center gap-3">

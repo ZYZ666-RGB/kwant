@@ -608,3 +608,44 @@ async fn a_rejected_host_key_is_not_tried_and_this_machine_off_is_one_rule() {
     state.db.update_profile(&this_machine.id, &on).await.unwrap();
     assert_eq!(memory_recall::source_for_kwant(&state, &k.id).await, host);
 }
+
+/// bot-remembers-minors (Mira's b02): when the words found a note, a note that only matched by
+/// meaning comes back only if it is well above the floor (local: 0.6, not 0.5). With no keyword
+/// hit, the plain floor is unchanged.
+#[tokio::test]
+async fn a_keyword_hit_leaves_out_weak_meaning_only_notes_but_keeps_strong_ones() {
+    const PRICES: &str = "Car wash price list: 12 euros on Tuesdays";
+    const STRONG: &str = "Oleks drives an automobile to work";
+    const WEAK: &str = "Auto policy for clients";
+    let (_app, state, _tmp) = setup().await;
+    let k = first_kwant(&state).await;
+    let prices = state.db.add_memory(&k.id, PRICES, "agent").await.unwrap().id;
+    let strong = state.db.add_memory(&k.id, STRONG, "agent").await.unwrap().id;
+    let weak = state.db.add_memory(&k.id, WEAK, "agent").await.unwrap().id;
+    let (url, _fake) = fake_server(&["nomic-embed-text"]).await;
+    use_ollama(&state, &url).await;
+    assert_eq!(memory_recall::fill_now(&state, &k.id, memory_recall::FILL_ROUNDS).await, 3);
+
+    // The fake's scores against "car" and "vehicle" (same axis): weak is related, under the margin
+    let local = EmbedSource::Ollama { root: url.clone(), model: "nomic-embed-text".into() };
+    for q in ["car", "vehicle"] {
+        let c = |t: &str| memory_recall::cosine(&fake_embedding(q), &fake_embedding(t));
+        assert!(c(WEAK) >= local.min_cosine() && c(WEAK) < local.with_words_min_cosine(), "{q}: weak {}", c(WEAK));
+        assert!(c(STRONG) >= local.with_words_min_cosine(), "{q}: strong {}", c(STRONG));
+    }
+    let ids = |hits: Vec<kwnt::db::continuity::Memory>| hits.into_iter().map(|m| m.id).collect::<Vec<_>>();
+
+    // "car" matches the price list by its words: the weak note stays out, the strong one stays
+    assert_eq!(ids(state.db.search_memories(&k.id, "car", 10).await.unwrap()), std::slice::from_ref(&prices));
+    let hits = ids(memory_recall::search(&state, &k.id, "car", 10).await.unwrap());
+    assert_eq!(hits.first(), Some(&prices), "the keyword hit leads: {hits:?}");
+    assert!(hits.contains(&strong), "{hits:?}");
+    assert!(!hits.contains(&weak), "{hits:?}");
+
+    // "vehicle" matches no note's words: every related note comes back, the weak one too
+    assert!(state.db.search_memories(&k.id, "vehicle", 10).await.unwrap().is_empty());
+    let hits = ids(memory_recall::search(&state, &k.id, "vehicle", 10).await.unwrap());
+    for id in [&prices, &strong, &weak] {
+        assert!(hits.contains(id), "{hits:?}");
+    }
+}

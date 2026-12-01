@@ -1,0 +1,40 @@
+{
+  "version": "0.10.2",
+  "date": "2026-12-01",
+  "highlights": [
+    {
+      "id": "real-estate-pack",
+      "title": "A team for estate and letting agents",
+      "text": "Pick Real estate when you create a team: it answers enquiries, keeps your viewings and drafts listings from your notes. Nothing goes to a client without your OK.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "recruiting-pack",
+      "title": "A team for hiring",
+      "text": "Pick Recruiting when you create a team: it keeps your candidate pipeline, books interviews and drafts job posts. It never rejects anyone, and nothing goes out without your OK.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "bot-drops-idea",
+      "title": "Bots jot down what they notice",
+      "text": "When a bot spots something outside its task, it leaves a note in your Idea jar and keeps going, instead of fixing it unasked or stopping to ask. You decide later.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "online-shop-pack",
+      "title": "A team for your online shop",
+      "text": "Pick Online shop when you create a team: it drafts answers to customer questions, asks for reviews and writes listings from your notes. Refunds and complaints come to you.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "A bot waiting for your answer offers Answer instead of Retry, and a delete still goes through if you leave within the Undo.",
+    "A finished hand-off shows once in your Inbox, with its result, and the Inbox count counts it once.",
+    "With Dev mode on, Settings › This space has a Frameworks card that shows each coding team's Framework, its steps and which bot does what.",
+    "A channel or space a bot creates shows up right away, with no app restart."
+  ]
+}

@@ -316,7 +316,7 @@ pub fn hands_on(text: &str, names: &[&str]) -> bool {
     let last = text.trim_end().lines().last().unwrap_or("").to_lowercase();
     let line = last.trim_start_matches(|c: char| c.is_whitespace() || "-*•>_".contains(c));
     names.iter().any(|n| {
-        let at = format!("@{}", n.to_lowercase());
+        let at = format!("@{}", crate::router::tags::mention_handle(n).to_lowercase());
         line.starts_with(&at) || [",", ":", " please", " can you", " could you"].iter().any(|t| line.contains(&format!("{at}{t}")))
     })
 }
@@ -877,7 +877,7 @@ fn error(status: StatusCode, msg: impl Into<String>) -> Response {
 
 /// The person's message that asks the bot to redo a decision.
 pub fn change_prompt(bot: Option<&str>, d: &Decision, picked: &str) -> String {
-    let mention = bot.map(|b| format!("@{b} ")).unwrap_or_default();
+    let mention = bot.map(|b| format!("@{} ", crate::router::tags::mention_handle(b))).unwrap_or_default();
     format!("{mention}Change of decision: for “{}” use “{picked}” instead of “{}”. Redo what depended on it.", d.question, d.picked)
 }
 

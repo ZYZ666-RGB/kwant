@@ -529,6 +529,9 @@ impl Kit for Wall {
     fn id(&self) -> &'static str {
         ID
     }
+    fn name(&self) -> &'static str {
+        "Photo wall"
+    }
 
     fn rules(&self, _spec: &Value) -> KitRules {
         KitRules {

@@ -10,12 +10,14 @@ import { join, extname } from 'node:path';
 import { FakeBox, CSP, KIWI_SVG } from './views.mjs';
 import { SantaBox } from './santa.mjs';
 import { DeskBox } from './desk.mjs';
+import { SplitBox } from './split.mjs';
 import { GatherBox } from './gather.mjs';
 import { RemoteBox } from './remote.mjs';
 import { ScreenBox } from './screen.mjs';
 import { WallBox } from './wall.mjs';
 import { QueueBox } from './queue.mjs';
 import { MadeBox } from './made.mjs';
+import { serveApp } from './made-app.mjs';
 
 const DIST = fileURLToPath(new URL('../../dist/pocket/', import.meta.url));
 const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.html': 'text/html; charset=utf-8' };
@@ -27,10 +29,10 @@ export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot 
   const box = (code) => {
     // Codes starting with santa- are Secret Santa pockets (santa.mjs), gather- the pa10b gather kit (gather.mjs), screen- the
     // big screen (screen.mjs), remote- the host remote (remote.mjs), wall- and screen-wall- the Wall and its big screen
-    // (wall.mjs), desk- the front desk (desk.mjs), queue- and screen-queue- the Queue ticket and its big screen (queue.mjs), made-,
+    // (wall.mjs), desk- the front desk (desk.mjs), split- Split costs (split.mjs), queue- and screen-queue- the Queue ticket and its big screen (queue.mjs), made-,
     // screen-made- and remote-made- a pa12 "Make your own" pocket on its three surfaces (made.mjs); the rest are quiz scenarios.
     if (!boxes.has(code))
-      boxes.set(code, /^(screen-|remote-)?made-/.test(code) ? new MadeBox(code) : code.startsWith('queue-') || code.startsWith('screen-queue-') ? new QueueBox(code) : code.startsWith('wall-') || code.startsWith('screen-wall-') ? new WallBox(code) : code.startsWith('santa-') ? new SantaBox(code) : code.startsWith('desk-') ? new DeskBox(code) : code.startsWith('gather-') ? new GatherBox(code) : code.startsWith('screen-') ? new ScreenBox(code) : code.startsWith('remote-') ? new RemoteBox(code) : new FakeBox(code));
+      boxes.set(code, /^(screen-|remote-)?made-/.test(code) ? new MadeBox(code) : code.startsWith('queue-') || code.startsWith('screen-queue-') ? new QueueBox(code) : code.startsWith('wall-') || code.startsWith('screen-wall-') ? new WallBox(code) : code.startsWith('santa-') ? new SantaBox(code) : code.startsWith('desk-') ? new DeskBox(code) : code.startsWith('split-') ? new SplitBox(code) : code.startsWith('gather-') ? new GatherBox(code) : code.startsWith('screen-') ? new ScreenBox(code) : code.startsWith('remote-') ? new RemoteBox(code) : new FakeBox(code));
     return boxes.get(code);
   };
 
@@ -48,7 +50,14 @@ export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot 
       if (!f || f.includes('/') || f.includes('..') || f === 'index.html' || !existsSync(join(dist, f))) return send(res, 404, 'not found', 'text/plain');
       return send(res, 200, readFileSync(join(dist, f)), TYPES[extname(f)] ?? 'application/octet-stream', { 'Cache-Control': 'public, max-age=31536000, immutable' });
     }
-    let m = p.match(/^\/p\/([^/]+)$/);
+    // pa12 P1: L5's app document route (made-app.mjs), only for a made box with a live version that has this surface.
+    let m = p.match(/^\/p\/([^/]+)\/app\/([^/]+)\/([^/]+)$/);
+    if (m) {
+      const b = /^(screen-|remote-)?made-/.test(m[1]) ? box(m[1]) : null;
+      const r = serveApp(b, m[2], m[3], req.headers['sec-fetch-dest']);
+      return r ? send(res, 200, r.body, r.headers['Content-Type'], r.headers) : send(res, 404, { error: 'not_found' }, 'application/json', { 'Content-Security-Policy': CSP, 'X-Frame-Options': 'DENY' });
+    }
+    m = p.match(/^\/p\/([^/]+)$/);
     if (m) {
       let html = readFileSync(join(dist, 'index.html'), 'utf8');
       if (boot) {

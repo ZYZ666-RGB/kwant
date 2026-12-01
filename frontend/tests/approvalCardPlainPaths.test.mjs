@@ -125,7 +125,7 @@ test('Allow once in the app adds one "✓ You allowed once" line in that chat an
   // App.tsx keeps the line when the app's Allow once succeeds.
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   const resolve = app.slice(app.indexOf('const handleResolveApproval'), app.indexOf('const handleSelectTeam'));
-  assert.match(resolve, /if \(res\.ok\) setSettledApprovals\(\(prev\) => keepAllowedOnce\(prev, card, decision\)\)/);
+  assert.match(resolve, /if \(res\.ok\) setSettledApprovals\(\(prev\) => keepDenied\(keepAllowedOnce\(prev, card, decision\), card, decision, resolveBody\(decision, opts\)\.reason\)\)/);
 });
 
 // Mira's design check, fix 1: a kept line sits where its card was, in time order with the messages.

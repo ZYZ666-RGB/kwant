@@ -442,3 +442,85 @@ async fn inbox_timing() {
 fn k_of(kwants: &[Kwant], n: usize) -> Kwant {
     kwants[n % kwants.len()].clone()
 }
+
+/// A hand-off from `lead`'s direct chat to `to`, made `ago` before now and started.
+async fn handoff(state: &AppState, lead: &Kwant, to: &Kwant, title: &str, ago: Duration) -> String {
+    let (_, d) = state
+        .db
+        .create_delegation(&NewDelegation {
+            lead_kwant_id: lead.id.clone(),
+            specialist_kwant_id: to.id.clone(),
+            origin_channel_id: None,
+            origin_kwant_id: Some(lead.id.clone()),
+            origin_thread_id: None,
+            team_id: None,
+            task: format!("{title}, please"),
+            title: title.into(),
+            continue_lead: false,
+            depth: 1,
+            follow_up_at: None,
+        })
+        .await
+        .unwrap();
+    set_time(state, "delegations", "created_at", &d.id, Utc::now() - ago).await;
+    assert!(state.db.mark_delegation_running(&d.id).await.unwrap());
+    d.id
+}
+
+/// done-rows-fold-handoffs (Mira's m1/m2): a team job's finished hand-offs fold into its row, so
+/// one job is one Done row that says "Not checked" once. A failed hand-off, and a hand-off with no
+/// team job, stay their own rows; the badge stays the same sum as /api/away.
+#[tokio::test]
+async fn a_team_jobs_finished_handoffs_fold_into_its_row() {
+    let (app, state, _tmp) = setup().await;
+    let kwants = state.db.list_kwants(&SpaceId::default_space()).await.unwrap();
+    assert!(kwants.len() >= 3, "three bots");
+    let (lead, a, b) = (kwants[0].clone(), kwants[1].clone(), kwants[2].clone());
+    let now = Utc::now();
+
+    let ask = state.db.insert_message(&message("user", "user", &lead.id, "Plan the spring sale")).await.unwrap();
+    set_time(&state, "messages", "created_at", &ask.id, now - Duration::minutes(20)).await;
+    let d1 = handoff(&state, &lead, &a, "Price list", Duration::minutes(15)).await;
+    let r1 = reply(&state, &a, "Prices: 15% off.", vec![], json!({})).await;
+    assert!(state.db.finish_delegation(&d1, "completed", None, Some(&r1)).await.unwrap());
+    let d2 = handoff(&state, &lead, &b, "Banner copy", Duration::minutes(14)).await;
+    let r2 = reply(&state, &b, "Banner: Spring sale.", vec![], json!({})).await;
+    assert!(state.db.finish_delegation(&d2, "completed", None, Some(&r2)).await.unwrap());
+    let d3 = handoff(&state, &lead, &a, "Mail list", Duration::minutes(13)).await;
+    assert!(state.db.finish_delegation(&d3, "failed", Some("The mail tool is not connected"), None).await.unwrap());
+    let done = done_reply(&state, &lead, "Done: the sale is planned.", vec![]).await;
+    // A hand-off from another chat with no team job (no Done: there)
+    let lone = handoff(&state, &a, &b, "Proofread", Duration::minutes(5)).await;
+    let r3 = reply(&state, &b, "Proofread, two typos fixed.", vec![], json!({})).await;
+    assert!(state.db.finish_delegation(&lone, "completed", None, Some(&r3)).await.unwrap());
+
+    let v = inbox(&app).await;
+    let job = find(&v, &done).unwrap_or_else(|| panic!("no team job: {v}"));
+    assert_eq!(job["kind"], "team_job");
+    let folded = job["folded"].as_array().unwrap_or_else(|| panic!("no folded: {job}"));
+    assert_eq!(folded.len(), 2, "{job}");
+    let f1 = folded.iter().find(|f| f["delegation_id"] == json!(d1)).unwrap_or_else(|| panic!("{job}"));
+    assert_eq!(f1["kwant_id"], json!(a.id));
+    assert_eq!(f1["kwant_name"], json!(a.name));
+    assert_eq!(f1["title"], "Price list");
+    assert!(f1["timestamp"].as_str().is_some_and(|t| !t.is_empty()), "{f1}");
+    assert!(f1["link"]["thread_id"].as_str().is_some(), "opens the hand-off's thread: {f1}");
+    assert!(folded.iter().any(|f| f["delegation_id"] == json!(d2) && f["kwant_name"] == json!(b.name)));
+    assert!(folded.iter().all(|f| f["delegation_id"] != json!(d3)), "a failed hand-off doesn't fold");
+    // handoffs and members are as they were
+    assert_eq!(job["handoffs"], 3);
+    assert_eq!(job["members"].as_array().unwrap().len(), 2);
+
+    // The finished hand-offs have no rows of their own; the failed one and the lone one do
+    assert!(find(&v, &d1).is_none(), "{v}");
+    assert!(find(&v, &d2).is_none(), "{v}");
+    assert_eq!(find(&v, &d3).unwrap_or_else(|| panic!("failed hand-off: {v}"))["group"], "failed_or_stuck");
+    assert_eq!(find(&v, &lone).unwrap_or_else(|| panic!("lone hand-off: {v}"))["group"], "finished");
+    let delegations = v["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "delegation" && i["group"] == "finished").count();
+    assert_eq!(delegations, 1, "{v}");
+    assert_eq!(v["counts"]["finished"], 2, "the team job and the lone hand-off: {v}");
+
+    // The badge still counts the hand-offs, as /api/away does
+    let (_, away) = call(&app, "GET", "/api/away").await;
+    assert_eq!(v["counts"]["badge"], away["unseen"]["total"], "{away}");
+}

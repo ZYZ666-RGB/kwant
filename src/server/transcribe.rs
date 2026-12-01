@@ -130,7 +130,7 @@ pub async fn transcribe_source_for_space(state: &AppState, space: &SpaceId) -> R
     openai_key::key_for_space(state, space).await.map(|key| TranscribeSource::OpenAi { base: api_base(), key }).map_err(why_no_key)
 }
 
-fn api_base() -> String {
+pub(crate) fn api_base() -> String {
     base_for(crate::clock::TEST_SEAMS, std::env::var(API_BASE_ENV).ok())
 }
 
@@ -332,14 +332,52 @@ fn too_large() -> Response {
 /// Sends the recording with [`MODEL`], then [`FALLBACK_MODEL`] if OpenAI says the first doesn't
 /// exist. `Ok((text, model))`, or a plain reason that never has the key or OpenAI's own words.
 pub async fn send(source: &TranscribeSource, audio: Bytes, file_name: &str, lang: Option<&str>) -> Result<(String, &'static str), &'static str> {
-    match send_one(source, &audio, file_name, lang, MODEL).await {
-        Err(Upstream::ModelMissing) => match send_one(source, &audio, file_name, lang, FALLBACK_MODEL).await {
+    match send_one(source, &audio, file_name, lang, MODEL).await.and_then(plain_text) {
+        Err(Upstream::ModelMissing) => match send_one(source, &audio, file_name, lang, FALLBACK_MODEL).await.and_then(plain_text) {
             Ok(text) => Ok((text, FALLBACK_MODEL)),
             Err(e) => Err(e.why()),
         },
         Ok(text) => Ok((text, MODEL)),
         Err(e) => Err(e.why()),
     }
+}
+
+/// The model that gives times for what is said (`verbose_json` with segments): the
+/// gpt-4o transcribe models answer only `json` or `text`, without times.
+pub const TIMED_MODEL: &str = "whisper-1";
+
+/// One stretch of speech, in seconds from the start of the audio sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Segment {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+/// Sends audio from a video with [`TIMED_MODEL`] and gets what is said with times (watch-videos
+/// A2). The same key, address and upload as [`send`]; only the model and answer format differ.
+/// `Err` is a plain reason that never has the key or OpenAI's own words.
+pub async fn send_timed(source: &TranscribeSource, audio: Bytes, file_name: &str) -> Result<Vec<Segment>, &'static str> {
+    send_one_as(source, &audio, file_name, None, TIMED_MODEL, true).await.and_then(|v| segments(&v).ok_or(Upstream::Unreadable)).map_err(|e| e.why())
+}
+
+/// `verbose_json`'s segments, trimmed; `None` when the answer has no segment list.
+fn segments(body: &Value) -> Option<Vec<Segment>> {
+    let list = body["segments"].as_array()?;
+    Some(
+        list.iter()
+            .filter_map(|s| {
+                let start = s["start"].as_f64().filter(|t| t.is_finite() && *t >= 0.0)?;
+                let end = s["end"].as_f64().filter(|t| t.is_finite()).unwrap_or(start).max(start);
+                let text = s["text"].as_str()?.trim().to_string();
+                (!text.is_empty()).then_some(Segment { start, end, text })
+            })
+            .collect(),
+    )
+}
+
+fn plain_text(body: Value) -> Result<String, Upstream> {
+    body["text"].as_str().map(|t| t.trim().to_string()).ok_or(Upstream::Unreadable)
 }
 
 #[derive(Debug, PartialEq)]
@@ -368,13 +406,19 @@ impl Upstream {
 
 /// One `multipart/form-data` body for `/v1/audio/transcriptions`: the form fields, then `audio`
 /// itself (the caller's buffer, not a copy), then the closing boundary.
-fn multipart(boundary: &str, audio: &Bytes, file_name: &str, lang: Option<&str>, model: &str) -> Parts {
+/// `timed`: ask for `verbose_json` with segment times (for [`TIMED_MODEL`]).
+fn multipart(boundary: &str, audio: &Bytes, file_name: &str, lang: Option<&str>, model: &str, timed: bool) -> Parts {
     let mut head = String::with_capacity(512);
     let mut field = |name: &str, value: &str| {
         head.push_str(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"));
     };
     field("model", model);
-    field("response_format", "json");
+    if timed {
+        field("response_format", "verbose_json");
+        field("timestamp_granularities[]", "segment");
+    } else {
+        field("response_format", "json");
+    }
     if let Some(l) = lang {
         field("language", l);
     }
@@ -420,14 +464,26 @@ impl HttpBody for Parts {
     }
 }
 
-async fn send_one(source: &TranscribeSource, audio: &Bytes, file_name: &str, lang: Option<&str>, model: &str) -> Result<String, Upstream> {
+async fn send_one(source: &TranscribeSource, audio: &Bytes, file_name: &str, lang: Option<&str>, model: &str) -> Result<Value, Upstream> {
+    send_one_as(source, audio, file_name, lang, model, false).await
+}
+
+/// One upload; OpenAI's JSON answer on 200.
+async fn send_one_as(
+    source: &TranscribeSource,
+    audio: &Bytes,
+    file_name: &str,
+    lang: Option<&str>,
+    model: &str,
+    timed: bool,
+) -> Result<Value, Upstream> {
     let TranscribeSource::OpenAi { base, key } = source;
     let boundary = format!("kwnt-{}", uuid::Uuid::new_v4().simple());
     let resp = client_for(base)
         .post(format!("{}/v1/audio/transcriptions", base.trim_end_matches('/')))
         .bearer_auth(key)
         .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
-        .body(reqwest::Body::wrap(multipart(&boundary, audio, file_name, lang, model)))
+        .body(reqwest::Body::wrap(multipart(&boundary, audio, file_name, lang, model, timed)))
         .timeout(TIMEOUT)
         .send()
         .await
@@ -436,7 +492,7 @@ async fn send_one(source: &TranscribeSource, audio: &Bytes, file_name: &str, lan
                 return Upstream::Timeout;
             }
             // The error without its address; the key is a header and is never in it.
-            tracing::warn!(error = %e.without_url(), "dictation: OpenAI couldn't be reached");
+            tracing::warn!(error = %e.without_url(), "OpenAI transcription couldn't be reached");
             Upstream::Unreachable
         })?;
     let status = resp.status().as_u16();
@@ -444,8 +500,7 @@ async fn send_one(source: &TranscribeSource, audio: &Bytes, file_name: &str, lan
         let body: Value = resp.json().await.unwrap_or(Value::Null);
         return Err(if model_missing(status, &body) { Upstream::ModelMissing } else { Upstream::Status(status) });
     }
-    let body: Value = resp.json().await.map_err(|e| if e.is_timeout() { Upstream::Timeout } else { Upstream::Unreadable })?;
-    body["text"].as_str().map(|t| t.trim().to_string()).ok_or(Upstream::Unreadable)
+    resp.json().await.map_err(|e| if e.is_timeout() { Upstream::Timeout } else { Upstream::Unreadable })
 }
 
 /// OpenAI's answer for a model this key can't use: 404 (or 400) with `error.code`
@@ -551,7 +606,7 @@ mod tests {
     #[test]
     fn the_multipart_body_has_the_fields_and_the_bytes() {
         let audio = Bytes::from_static(b"\x00\x01RIFF");
-        let body = flat(multipart("B", &audio, "audio.wav", Some("de"), MODEL));
+        let body = flat(multipart("B", &audio, "audio.wav", Some("de"), MODEL, false));
         let text = String::from_utf8_lossy(&body);
         assert!(text.starts_with("--B\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-4o-mini-transcribe\r\n"), "{text}");
         assert!(text.contains("name=\"language\"\r\n\r\nde\r\n"));
@@ -559,14 +614,34 @@ mod tests {
         assert!(text.contains("filename=\"audio.wav\""));
         assert!(text.contains("Content-Type: application/octet-stream\r\n\r\n\u{0}\u{1}RIFF\r\n--B--\r\n"), "{text}");
         assert!(text.ends_with("\r\n--B--\r\n"));
-        assert!(!String::from_utf8_lossy(&flat(multipart("B", &Bytes::from_static(b"x"), "audio.webm", None, MODEL))).contains("language"));
+        assert!(!String::from_utf8_lossy(&flat(multipart("B", &Bytes::from_static(b"x"), "audio.webm", None, MODEL, false))).contains("language"));
+    }
+
+    #[test]
+    fn a_timed_upload_asks_for_segments_and_reads_them() {
+        let body = flat(multipart("B", &Bytes::from_static(b"x"), "audio.m4a", None, TIMED_MODEL, true));
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("name=\"model\"\r\n\r\nwhisper-1\r\n"), "{text}");
+        assert!(text.contains("name=\"response_format\"\r\n\r\nverbose_json\r\n"), "{text}");
+        assert!(text.contains("name=\"timestamp_granularities[]\"\r\n\r\nsegment\r\n"), "{text}");
+        let v = json!({"text": "Hi there. Bye.", "segments": [
+            {"start": 0.4, "end": 1.2, "text": " Hi there."},
+            {"start": 1.5, "end": 1.0, "text": "Bye."},
+            {"start": 2.0, "end": 3.0, "text": "   "},
+            {"start": "x", "end": 3.0, "text": "bad"}
+        ]});
+        assert_eq!(
+            segments(&v).unwrap(),
+            vec![Segment { start: 0.4, end: 1.2, text: "Hi there.".into() }, Segment { start: 1.5, end: 1.5, text: "Bye.".into() }]
+        );
+        assert_eq!(segments(&json!({"text": "no times"})), None);
     }
 
     #[test]
     fn every_model_tried_sends_the_one_audio_buffer() {
         let audio = Bytes::from(vec![7u8; 4096]);
         for model in [MODEL, FALLBACK_MODEL] {
-            let parts = multipart("B", &audio, "audio.webm", None, model);
+            let parts = multipart("B", &audio, "audio.webm", None, model, false);
             let sent = parts.parts.iter().find(|p| p.len() == audio.len()).expect("the audio is one part");
             assert_eq!(sent.as_ptr(), audio.as_ptr(), "{model}: the same bytes, not a copy");
         }

@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, Download, ExternalLink, FileText, Film, Image as ImageIcon, Loader2, RotateCw, X } from 'lucide-react';
+import { AlertCircle, BookmarkPlus, Check, Download, ExternalLink, FileText, Film, Image as ImageIcon, Loader2, RotateCw, X } from 'lucide-react';
 import { POINT_COPY, chipLine, pickName, pickTitle, removeText, rowLine } from '../point';
 import { AttachmentRef, PendingUpload, attachKind, attachmentUrl, fileKind, formatBytes, isInlineImage, isVideo, uploadProgressText } from '../attachments';
 import { timeText } from '../clock';
+import { KeepOutcome, KeepTarget, canKeep, keepChipLabel, keepFile, keepLabel, keepSubline, openSpaceDocs } from '../keepFile';
 
 /**
  * A file on a message: images as a thumbnail (opens full size), everything else as a tile.
@@ -16,7 +17,9 @@ export const FileTile: React.FC<{
   sharedBy?: string;
   /** When it was shared, for the viewer's bottom bar. */
   at?: string | null;
-}> = ({ file, small = false, sharedBy, at = null }) => {
+  /** keep-file-for-bot: the person's own chat, so a doc-kind file gets "Keep for <bot>" under it. */
+  keep?: KeepTarget;
+}> = ({ file, small = false, sharedBy, at = null, keep }) => {
   const [broken, setBroken] = useState(false);
   const [viewing, setViewing] = useState(false);
   const thumbRef = useRef<HTMLAnchorElement>(null);
@@ -119,13 +122,117 @@ export const FileTile: React.FC<{
       </figure>
     );
   }
-  return (
+  const tile = (
     <div className="flex items-center gap-2.5 w-full sm:w-72 max-w-full px-2.5 py-2 rounded-xl border border-zinc-800 bg-zinc-900/80">
       <span className="w-8 h-8 shrink-0 rounded-lg bg-zinc-800 border border-zinc-700/60 flex items-center justify-center text-zinc-400" aria-hidden="true">
         {isVideo(file.mime) ? <Film size={15} /> : <FileText size={15} />}
       </span>
       {label}
       {download}
+    </div>
+  );
+  // Images and video never pass canKeep (not doc kinds), so only this plain tile can carry the action.
+  if (!keep || small || !canKeep(file)) return tile;
+  return (
+    <div className="w-full sm:w-72 max-w-full" data-keep-tile="">
+      {tile}
+      <KeepAction file={file} keep={keep} />
+    </div>
+  );
+};
+
+/** keep-file-for-bot: under a reply that says it can't see a file in this chat; opens Space docs with Add focused. */
+export const KeepFilesChip: React.FC<{ bot: string | null }> = ({ bot }) => (
+  <button
+    type="button"
+    onClick={() => openSpaceDocs(true)}
+    className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900 px-3 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-800 kw-focus max-sm:min-h-11"
+    data-keep-chip=""
+  >
+    <BookmarkPlus size={13} aria-hidden="true" />
+    {keepChipLabel(bot)}
+  </button>
+);
+
+type KeepState = { state: 'idle' } | { state: 'keeping' } | KeepOutcome;
+
+/**
+ * keep-file-for-bot: under a chat file that Space docs would take, "Keep for <bot>" with what it means, then
+ * the outcome in place: Kept (a link to Space docs), already there (Replace), or the Documents tab's own words.
+ */
+export const KeepAction: React.FC<{ file: AttachmentRef; keep: KeepTarget; initial?: KeepState }> = ({ file, keep, initial = { state: 'idle' } }) => {
+  const [st, setSt] = useState<KeepState>(initial);
+  const live = useRef(true);
+  const subId = `keep-sub-${useId()}`;
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  const run = async (replace = false) => {
+    setSt({ state: 'keeping' });
+    const out = await keepFile(keep.space, file, replace);
+    if (live.current) setSt(out);
+  };
+  if (st.state === 'hide') return null;
+  const quiet =
+    'inline-flex items-center justify-center gap-1.5 shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium text-zinc-200 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 kw-focus max-sm:min-h-11 disabled:opacity-60 motion-reduce:transition-none';
+  const link =
+    'rounded font-medium text-info underline underline-offset-2 hover:text-sky-200 kw-focus max-sm:inline-flex max-sm:items-center max-sm:min-h-11';
+  let body: React.ReactNode;
+  if (st.state === 'kept')
+    body = (
+      <p className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-zinc-300" data-keep-state="kept">
+        <Check size={12} aria-hidden="true" className="shrink-0 text-ok" />
+        <span>
+          Kept · in{' '}
+          <button type="button" className={link} onClick={() => openSpaceDocs()}>
+            Space docs
+          </button>
+        </span>
+      </p>
+    );
+  else if (st.state === 'exists')
+    body = (
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-keep-state="exists">
+        <p className="text-[11px] text-zinc-300">Already in Space docs</p>
+        <button type="button" className={quiet} onClick={() => run(true)} aria-label={`Replace ${file.name} in Space docs`}>
+          Replace
+        </button>
+      </div>
+    );
+  else if (st.state === 'problem')
+    body = (
+      <div className="flex items-start gap-1.5" data-keep-state="problem">
+        <AlertCircle size={12} aria-hidden="true" className="mt-[2px] shrink-0 text-warn" />
+        <p className="min-w-0 flex-1 text-[11px] leading-4 text-zinc-300">{st.text}</p>
+        {st.retry && (
+          <button type="button" className={quiet} onClick={() => run()}>
+            <RotateCw size={12} aria-hidden="true" /> Try again
+          </button>
+        )}
+      </div>
+    );
+  else
+    body = (
+      <div className="flex flex-col items-start gap-1" data-keep-state={st.state}>
+        <button type="button" className={`${quiet} max-w-full`} onClick={() => run()} disabled={st.state === 'keeping'} aria-describedby={subId} data-keep-file="">
+          {st.state === 'keeping' ? (
+            <Loader2 size={12} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
+          ) : (
+            <BookmarkPlus size={12} aria-hidden="true" />
+          )}
+          <span className="truncate">{st.state === 'keeping' ? 'Keeping…' : keepLabel(keep.bot)}</span>
+        </button>
+        <p id={subId} className="min-w-0 text-[10px] leading-[14px] text-zinc-500">
+          {keepSubline(keep.bot)}
+        </p>
+      </div>
+    );
+  return (
+    <div className="mt-1.5 px-0.5 w-0 min-w-full" aria-live="polite">
+      {body}
     </div>
   );
 };
@@ -300,11 +407,12 @@ export const EarlierCopies: React.FC<{
   );
 };
 
-export const FileTiles: React.FC<{ files: AttachmentRef[]; align?: 'start' | 'end'; sharedBy?: string; at?: string | null }> = ({
+export const FileTiles: React.FC<{ files: AttachmentRef[]; align?: 'start' | 'end'; sharedBy?: string; at?: string | null; keep?: KeepTarget }> = ({
   files,
   align = 'start',
   sharedBy,
   at = null,
+  keep,
 }) => (
   // S5: picks stack one row each (flex-col), other attachments keep wrapping as before.
   <ul
@@ -320,14 +428,40 @@ export const FileTiles: React.FC<{ files: AttachmentRef[]; align?: 'start' | 'en
         </li>
       ) : (
         <li key={f.id} className={`max-w-full${sharedBy ? ' w-full sm:w-auto' : ''}`}>
-          <FileTile file={f} sharedBy={sharedBy} at={at} />
+          <FileTile file={f} sharedBy={sharedBy} at={at} keep={keep} />
         </li>
       ),
     )}
   </ul>
 );
 
-/** A file in the composer: uploading (with progress), ready, or failed (with the reason and Retry). */
+/** A photo chip's thumbnail: the picked file's own object URL while it uploads (revoked when the chip goes),
+ *  the uploaded copy once it's done. Null for anything that isn't a photo, or a picture that won't load. */
+function useChipThumb(item: PendingUpload | null): { src: string; onError: () => void } | null {
+  const file = item?.file;
+  const [local, setLocal] = useState<string | null>(null);
+  const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    if (!file || typeof URL === 'undefined' || !URL.createObjectURL) return undefined;
+    let url: string;
+    try {
+      url = URL.createObjectURL(file);
+    } catch {
+      return undefined; // no preview is better than a broken chip
+    }
+    setLocal(url);
+    return () => {
+      URL.revokeObjectURL(url);
+      setLocal(null);
+    };
+  }, [file]);
+  if (!item || broken) return null;
+  const src = item.state === 'done' && item.attachment ? attachmentUrl(item.attachment.id) : local;
+  return src ? { src, onError: () => setBroken(true) } : null;
+}
+
+/** A file in the composer: uploading (with progress), ready, or failed (with the reason and Retry).
+ *  A photo shows a 40 px thumbnail in place of the file icon. */
 /**
  * `fresh` is the chip's place in a drop that just landed (0, 1, 2…): it drops into the tray with a
  * short stagger and a tint that fades (0.8.0 drag and drop). Everything else about the chip is as before.
@@ -336,6 +470,8 @@ export const UploadChip: React.FC<{ item: PendingUpload; onRemove: () => void; o
   const pct = Math.round(item.progress * 100);
   const failed = item.state === 'error';
   const video = isVideo(item.mime || item.attachment?.mime) || attachKind({ name: item.name, type: item.mime }) === 'video';
+  const photo = !failed && isInlineImage(item.mime || item.attachment?.mime || '');
+  const thumb = useChipThumb(photo ? item : null);
   return (
     <li
       className={`relative flex items-center gap-2 max-w-full sm:max-w-[16rem] pl-2 pr-1 py-1 rounded-lg border text-[11px] overflow-hidden ${
@@ -344,7 +480,16 @@ export const UploadChip: React.FC<{ item: PendingUpload; onRemove: () => void; o
       data-fresh={fresh !== undefined ? 'true' : undefined}
       style={fresh !== undefined ? ({ '--kw-chip-delay': `${40 + (fresh === 0 ? 0 : fresh === 1 ? 30 : 60)}ms` } as React.CSSProperties) : undefined}
     >
-      {item.state === 'uploading' ? (
+      {thumb ? (
+        <span className="relative shrink-0 w-10 h-10 rounded-md overflow-hidden bg-zinc-900 border border-zinc-700/70" data-chip-thumb>
+          <img src={thumb.src} alt="" onError={thumb.onError} className="w-full h-full object-cover" />
+          {item.state === 'uploading' && (
+            <span className="absolute inset-0 flex items-center justify-center bg-zinc-950/40">
+              <Loader2 size={12} className="text-sky-300 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            </span>
+          )}
+        </span>
+      ) : item.state === 'uploading' ? (
         <Loader2 size={12} className="shrink-0 text-sky-300 animate-spin motion-reduce:animate-none" aria-hidden="true" />
       ) : failed ? (
         <AlertCircle size={12} className="shrink-0 text-rose-300" aria-hidden="true" />

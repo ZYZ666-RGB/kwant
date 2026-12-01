@@ -800,7 +800,8 @@ async fn test_kwant_name_validation() {
     // Seeded "Assistant" exists, so a case-insensitive duplicate is rejected
     let resp = app.clone().oneshot(send("POST", "/api/kwants", "assistant")).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CONFLICT);
-    let resp = app.clone().oneshot(send("POST", "/api/kwants", "Ux Designer")).await.unwrap();
+    // Spaces are allowed now (display-name-spaces); an @ still isn't
+    let resp = app.clone().oneshot(send("POST", "/api/kwants", "Ux@Designer")).await.unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
     let resp = app.clone().oneshot(send("POST", "/api/kwants", "  Designer ")).await.unwrap();

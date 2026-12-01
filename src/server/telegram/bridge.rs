@@ -266,7 +266,7 @@ async fn unknown_mentions(state: &AppState, space: &str, text: &str) -> (String,
     let sid = SpaceId::new(space);
     let kwants = state.db.list_kwants(&sid).await.unwrap_or_default();
     let teams = state.db.list_teams(&sid).await.unwrap_or_default();
-    let known = |n: &str| kwants.iter().any(|k| k.name.eq_ignore_ascii_case(n)) || teams.iter().any(|t| t.name.eq_ignore_ascii_case(n));
+    let known = |n: &str| kwants.iter().any(|k| crate::router::tags::answers_to(&k.name, n)) || teams.iter().any(|t| t.name.eq_ignore_ascii_case(n));
     let unknown: Vec<String> = crate::router::tags::parse_mentions(text)
         .into_iter()
         .filter(|m| m.is_kwant() && !known(m.name()))
@@ -579,19 +579,30 @@ async fn on_approval(state: &AppState, id: &str, tool_name: &str, details: &Valu
     }
     let Some(approval) = state.db.get_approval(id).await.ok().flatten() else { return };
     let who = details["kwant_name"].as_str().map(str::to_string).unwrap_or(kwant_name(state, &approval.kwant_id).await);
-    // What is asked: the bot, what the tool does ("wants to run a command", 33g) or the tool and
-    // where it runs. Never the arguments, nor the bot's description of the call (the push has
-    // that): a Telegram chat isn't end-to-end encrypted, and they can hold anything the bot typed.
+    // What is asked: the bot, what the tool does ("wants to run a command", 33g; "wants to use
+    // the browser", "wants to send a message on Slack" for a tool kwant's verb table knows, the
+    // card's and the push's words, telegram-approval-words) or else the tool and where it runs.
+    // Never the arguments, a click's label, a page or the bot's description of the call (the push
+    // has some of that): a Telegram chat isn't end-to-end encrypted, and they can hold anything
+    // the bot typed.
     let tool = details["tool"].as_str().unwrap_or(tool_name);
     // A blank server is no server: never an empty " on <code></code>" (33u)
     let server = details["server"].as_str().filter(|s| !s.trim().is_empty());
-    let mut body = match crate::server::tool_words::action(tool, server, details["source"].as_str()) {
-        Some(plain) => format!("<b>{}</b> wants to {}", text::escape(&who), text::escape(plain)),
-        None => format!("<b>{}</b> wants to use <code>{}</code>", text::escape(&who), text::escape(&clip(tool, 80))),
+    let source = details["source"].as_str();
+    let words = crate::server::tool_words::action(tool, server, source)
+        .map(str::to_string)
+        .or_else(|| crate::server::tool_words::known_wants_to(tool, server, source));
+    let mut body = match words {
+        // The words already say where ("on Slack"); `kwnt_tools` is kwant itself
+        Some(plain) => format!("<b>{}</b> wants to {}", text::escape(&who), text::escape(&clip(&plain, 120))),
+        None => {
+            let mut named = format!("<b>{}</b> wants to use <code>{}</code>", text::escape(&who), text::escape(&clip(tool, 80)));
+            if let Some(server) = server {
+                named.push_str(&format!(" on <code>{}</code>", text::escape(&clip(server, 60))));
+            }
+            named
+        }
     };
-    if let Some(server) = server {
-        body.push_str(&format!(" on <code>{}</code>", text::escape(&clip(server, 60))));
-    }
     body.push('.');
     let why = super::allow_refusal(state, &space, details).await;
     let allow = link.allow_approvals && why.is_none();

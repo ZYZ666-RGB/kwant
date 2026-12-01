@@ -164,6 +164,24 @@ for (const name of order) {
   });
 }
 
+test('ended: a 1-point winner reads "1 point"; 0 and many stay plural', async () => {
+  for (const [points, line] of [[1, 'Sam won with 1 point. Thanks'], [0, 'Sam won with 0 points.'], [2, 'Sam won with 2 points.']]) {
+    const t = await open('ended', { overrides: { info: { ...scenarios.ended.info, ended: { winner: 'Sam', points } } } });
+    assert.equal(t.screen(), 'ended');
+    assert.ok(t.text().includes(line), t.text());
+    t.app.stop();
+  }
+});
+
+test('join: with no host name the subtitle names no preset', async () => {
+  const { host, ...info } = scenarios.join.info;
+  assert.ok(host, 'the join fixture has a host');
+  const t = await open('join', { overrides: { info } });
+  assert.equal(t.root.querySelector('.hero .sub').textContent, '4 rounds · teams of up to 4');
+  assert.doesNotMatch(t.text(), /Hosted with/);
+  t.app.stop();
+});
+
 test('join: name, creature and team go to join; errors are plain words', async () => {
   const t = await open('join');
   const form = t.root.querySelector('form');
@@ -992,15 +1010,22 @@ test('built: phone files at most 80 KB gzipped (JS + CSS + HTML + font); the big
   }
   // A phone loads one kit: the entry lazily imports each kit's own chunk (Secret Santa, gather, the Wall, the front desk), and only the
   // pocket's kit is fetched. So the budget counts every phone file except the other kits' JS chunks: all of them minus
-  // the lazy kit chunks, plus the largest one. CSS and shared chunks still count in full, which keeps it on the safe side.
+  // the lazy kit chunks, plus the largest one. Shared chunks still count in full, which keeps it on the safe side.
   const entry = readFileSync(new URL('index.html', dist), 'utf8').match(/g-[\w-]+\.js/)?.[0];
   // pa12 P2: one chunk can be imported from several places (the made kit serves the phone, the screen and the remote), so each counts once.
   const lazy = [...new Set([...readFileSync(new URL(entry, dist), 'utf8').matchAll(/import\("\.\/(g-[\w-]+\.js)"\)/g)].map((m) => m[1]))]
     .filter((f) => !f.startsWith('g-screen-') && !f.startsWith('g-remote-'));
-  const kitGz = lazy.map((f) => gzipSync(readFileSync(new URL(f, dist)), { level: 9 }).length);
+  // trip-split-kit: a kit's own CSS (the manifest's `css` for its chunk) loads with its JS and only then, so it counts
+  // with its kit, not in full: a phone pays one kit's JS + CSS. CSS shared by several kits, or by none, still counts in full.
+  const manifest = JSON.parse(readFileSync(new URL('manifest.json', dist), 'utf8'));
+  const cssOf = (f) => Object.values(manifest).find((e) => e.file === f)?.css ?? [];
+  const cssUse = new Map();
+  for (const f of lazy) for (const c of cssOf(f)) cssUse.set(c, (cssUse.get(c) ?? 0) + 1);
+  const gzOf = (f) => gzipSync(readFileSync(new URL(f, dist)), { level: 9 }).length;
+  const kitGz = lazy.map((f) => gzOf(f) + cssOf(f).filter((c) => cssUse.get(c) === 1 && !c.startsWith('g-screen-') && !c.startsWith('g-remote-')).reduce((a, c) => a + gzOf(c), 0));
   const all = phone;
   phone = all - kitGz.reduce((a, b) => a + b, 0) + Math.max(0, ...kitGz);
-  console.log(`guest bundle: phone ${phone} B gzipped (all phone files ${all}; kit chunks ${lazy.map((f, i) => `${f} ${kitGz[i]}`).join(', ')}), big screen ${screen} B gzipped, host remote ${remote} B gzipped, total ${all + screen + remote}\n  ${rows.join('\n  ')}`);
+  console.log(`guest bundle: phone ${phone} B gzipped (all phone files ${all}; kit chunks with their own CSS ${lazy.map((f, i) => `${f} ${kitGz[i]}`).join(', ')}), big screen ${screen} B gzipped, host remote ${remote} B gzipped, total ${all + screen + remote}\n  ${rows.join('\n  ')}`);
   assert.ok(lazy.length >= 1, 'the entry lazily imports the kit chunks');
   assert.ok(phone <= 80 * 1024, `guest page is ${phone} B gzipped, budget 81920`);
   assert.ok(screen > 0 && screen <= 40 * 1024, `big screen chunk is ${screen} B gzipped, budget 40960`);

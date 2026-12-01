@@ -516,6 +516,30 @@ async fn done_replies(state: &AppState, space: &SpaceId, since: DateTime<Utc>) -
     Ok(out)
 }
 
+/// done-rows-fold-handoffs (Mira's m1/m2): a finished hand-off of a team job, with the title,
+/// time and link its own Done row has (`away::item` of `DELEGATIONS_ENDED`), so it stays reachable
+/// from the team-job row once that row is dropped. `None` unless it completed.
+fn folded_handoff(d: &crate::db::threads::Delegation, name: &str) -> Option<Value> {
+    let at = d.ended_at.filter(|_| d.status == "completed")?;
+    Some(json!({
+        "delegation_id": d.id,
+        "kwant_id": d.specialist_kwant_id,
+        "kwant_name": name,
+        "title": away::clip_title(&d.title),
+        "timestamp": rfc3339(at),
+        "link": {"thread_id": d.thread_id, "channel_id": null, "direct_kwant_id": null},
+    }))
+}
+
+/// The delegation ids folded into `team_jobs` (their `folded` entries).
+pub fn folded_ids(team_jobs: &[Value]) -> std::collections::HashSet<String> {
+    team_jobs
+        .iter()
+        .flat_map(|j| j["folded"].as_array().into_iter().flatten())
+        .filter_map(|f| f["delegation_id"].as_str().map(str::to_string))
+        .collect()
+}
+
 /// The space's team jobs since `since`, as finished inbox items.
 pub async fn team_jobs(state: &AppState, space: &SpaceId, since: DateTime<Utc>, seen: Option<DateTime<Utc>>) -> Result<Vec<Value>, DbError> {
     let mut items = Vec::new();
@@ -537,6 +561,7 @@ pub async fn team_jobs(state: &AppState, space: &SpaceId, since: DateTime<Utc>, 
             .filter(|d| [&d.origin_thread_id, &d.origin_channel_id, &d.origin_kwant_id].iter().any(|o| o.as_deref() == Some(context.as_str())))
             .collect();
         let mut members: Vec<Value> = Vec::new();
+        let mut folded: Vec<Value> = Vec::new();
         let mut more = Vec::new();
         let mut tasks = Vec::new();
         for d in &handoffs {
@@ -544,6 +569,9 @@ pub async fn team_jobs(state: &AppState, space: &SpaceId, since: DateTime<Utc>, 
             let name = state.db.get_kwant(&d.specialist_kwant_id).await?.map(|k| k.name).unwrap_or_else(|| "A bot".into());
             if !members.iter().any(|m| m["kwant_id"] == json!(d.specialist_kwant_id)) {
                 members.push(json!({"kwant_id": d.specialist_kwant_id, "kwant_name": name}));
+            }
+            if let Some(f) = folded_handoff(d, &name) {
+                folded.push(f);
             }
             if let Some(m) = message(state, d.result_message_id.as_deref()).await? {
                 more.push((m, name));
@@ -573,6 +601,10 @@ pub async fn team_jobs(state: &AppState, space: &SpaceId, since: DateTime<Utc>, 
         // 33d: a bot that did the job alone names no members, so the row doesn't read "1 bot"
         if !handoffs.is_empty() {
             v["members"] = json!(members);
+        }
+        // done-rows-fold-handoffs: the finished hand-offs' own Done rows fold into this one
+        if !folded.is_empty() {
+            v["folded"] = json!(folded);
         }
         let source = json!({"kind": "team_job", "delegation_id": handoffs.first().map(|d| d.id.clone())});
         let facts = DoneFacts { message: Some(msg), why: why.clone(), why_kind: why.as_ref().map(|_| "request"), ledger_changed: None, more, source, tasks };

@@ -154,7 +154,7 @@ export interface QuestionFields {
 export const validPocketCode = (code: string) => /^[A-Za-z0-9_-]{3,32}$/.test(code);
 
 const FALLBACK: Record<string, string> = {
-  pocket_apps_off: 'Pocket apps are off. Turn them on in Settings first.',
+  pocket_apps_off: 'Pocket apps are off. Turn them on in Settings › All spaces › Bots.',
   not_found: 'This pocket app no longer exists.',
 };
 

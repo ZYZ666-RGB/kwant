@@ -232,7 +232,7 @@ impl Database {
         let (n,): (i64,) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM hire_proposals WHERE space_id = ?1 AND auto = 1 AND resolved_at > ?2)
                   + (SELECT COUNT(*) FROM bot_actions WHERE space_id = ?1 AND action = 'bot_create'
-                       AND status IN ('applied', 'confirmed', 'undone') AND created_at > ?2)",
+                       AND status IN ('applied', 'confirmed', 'undone') AND created_at > ?2 AND plan_id IS NULL)",
         )
         .bind(space.as_str())
         .bind(since)

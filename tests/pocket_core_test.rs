@@ -48,9 +48,8 @@ async fn setup(on: bool) -> T {
     let config = Config { data_dir: data.clone(), pocket_port: Some(0), browser_cdp_url: Some("http://127.0.0.1:9".into()), ..Config::default() };
     let mut state = AppState::new(config.clone(), db, ToolRunner::new(data.join("workspace")), PermissionBroker::new(), LayaRouter::new(config.laya_url.clone()));
     state.api_token = Arc::new(ApiToken::for_tests(TOKEN, Require::Auto, config.port));
-    if on {
-        state.db.set_setting(pocket::SETTING, "on").await.unwrap();
-    }
+    // pocket-default-on: a missing switch is on, so "off" is stored, not left out
+    state.db.set_setting(pocket::SETTING, if on { "on" } else { "off" }).await.unwrap();
     listener::reconcile(&state).await;
     T { main: create_router(state.clone()), guest: guest::router(state.clone()), state, _tmp: tmp }
 }
@@ -646,8 +645,8 @@ async fn next_frame(ws: &mut Ws) -> Value {
 #[tokio::test]
 async fn polling_and_websocket_deliver_the_same_state() {
     let t = setup(true).await;
-    let addr = t.state.pocket.listener.addr().expect("the guest listener runs");
     let (code, host) = make(&t, json!({ "title": "Live" })).await;
+    let addr = t.state.pocket.listener.addr().expect("the guest listener runs");
     let (_, key) = joined(&t, &code, "Mia").await;
     let mut ws = ws_connect(addr, &code, Some((guest::guest_cookie(&code), key.clone())), None, None).await;
     let first = next_state(&mut ws).await;
@@ -713,8 +712,8 @@ async fn polling_and_websocket_deliver_the_same_state() {
 #[tokio::test]
 async fn no_private_field_reaches_another_guest_the_host_or_the_screen() {
     let t = setup(true).await;
-    let addr = t.state.pocket.listener.addr().unwrap();
     let (code, host) = make(&t, json!({ "title": "Secrets" })).await;
+    let addr = t.state.pocket.listener.addr().unwrap();
     let (_, key_a) = joined(&t, &code, "Alice").await;
     let (_, key_b) = joined(&t, &code, "Bob").await;
     let mut ws_b = ws_connect(addr, &code, Some((guest::guest_cookie(&code), key_b.clone())), None, None).await;

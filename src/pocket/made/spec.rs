@@ -1,14 +1,15 @@
 //! The `made/1` spec (pa12 plan section 1): what a bot writes for a pocket it makes. Every error
 //! is a plain sentence the bot can act on, naming the collection and field it is about.
 //!
-//! L2 checks the parts it uses (title, retention, the reveal date, players, words, secrets and
-//! the collections). `actions`, `steps` and `screens` are only type-checked here: their contents
-//! belong to L4 and V2, and no view in L2 reads them.
+//! This checks the title, retention, the reveal date, players, words and the collections; the
+//! secret groups, `actions` and `steps` are checked by [`super::actions::check_spec`] (L4).
+//! `screens` holds the ready-made blocks each surface shows, checked by [`super::blocks::check`] (V2).
 
 use super::super::kits::spec_date;
 use chrono::{Duration, Utc};
 use super::super::words;
 use serde_json::{Map, Value};
+use unicode_normalization::UnicodeNormalization;
 
 pub const FORMAT: &str = "made/1";
 /// The biggest `made/1` spec (plan section 5), well under the core's 256 KB.
@@ -20,19 +21,33 @@ pub const MAX_PLAYERS: u64 = 60;
 pub const MAX_COLLECTIONS: usize = 12;
 pub const MAX_FIELDS: usize = 12;
 pub const MAX_PER_GUEST: u64 = 50;
+/// pa12 L6 (plan section 5): rows in one pocket, all collections together. `put` and `answer`
+/// refuse a new row past it with [`ROWS_FULL`]; an overwrite still works.
+pub const MAX_POCKET_ROWS: usize = 3_000;
+pub const ROWS_FULL: &str = "This pocket app is full: it already holds 3,000 entries.";
+/// The kit state, serialized: an action that would leave it bigger is a 409 `full` with
+/// [`STATE_FULL`], and nothing is saved.
+pub const MAX_STATE_BYTES: usize = 512 * 1024;
+pub const STATE_FULL: &str = "This pocket app is out of room, so that wasn't saved.";
+/// One viewer's view, serialized. A list of rows longer than [`MAX_VIEW_ROWS`] sends the newest
+/// ones; a view still over this drops rows oldest first. `count` stays the true number.
+pub const MAX_VIEW_BYTES: usize = 64 * 1024;
+pub const MAX_VIEW_ROWS: usize = 200;
 pub const TEXT_MAX: u64 = 500;
 pub const MAX_CHOICES: usize = 20;
 pub const CHOICE_MAX: usize = 80;
 pub const MAX_WORDS: usize = 20;
 /// A `words` entry is a short line on a screen (a button, a thank-you).
 pub const WORD_MAX: usize = 80;
+/// pa12 P1s: `host_name`, the person's first name, as long as every other kit's.
+pub const HOST_NAME_MAX: usize = 40;
 
 pub const RETENTIONS: &[&str] = &["after_end", "at_end", "after_date"];
 pub const READS: &[&str] = &["mine", "host", "everyone", "after_reveal"];
 pub const WRITES: &[&str] = &["guest_one", "guest_many", "host", "server"];
 pub const TYPES: &[&str] = &["text", "int", "choice", "bool", "time", "row"];
 
-const TOP_KEYS: &[&str] = &["format", "title", "retention", "reveal_at", "max_players", "collections", "secrets", "actions", "steps", "screens", "words"];
+const TOP_KEYS: &[&str] = &["format", "title", "host_name", "retention", "reveal_at", "max_players", "collections", "secrets", "actions", "steps", "screens", "words"];
 const COLLECTION_KEYS: &[&str] = &["read", "write", "max_per_guest", "fields"];
 
 /// A collection or field name: a lower-case letter, then up to 23 lower-case letters, digits or `_`.
@@ -65,6 +80,10 @@ pub fn validate(spec: &Value) -> Result<(), String> {
         Err(words::TextError::Empty) => return Err("The spec needs a title.".into()),
         Err(words::TextError::TooLong(_)) => return Err(format!("The title is at most {TITLE_MAX} characters.")),
         Err(words::TextError::NotAllowed) => return Err("The title needs other words.".into()),
+    }
+    if let Some(h) = o.get("host_name").filter(|v| !v.is_null()) {
+        let h = h.as_str().ok_or("host_name must be a text: the person's first name.")?;
+        check_host_name(h)?;
     }
     let reveal_at = match o.get("reveal_at") {
         None | Some(Value::Null) => None,
@@ -105,7 +124,49 @@ pub fn validate(spec: &Value) -> Result<(), String> {
             }
         }
     }
-    check_collections(o.get("collections"))
+    check_collections(o.get("collections"))?;
+    // L4: the secret groups, the action configs and the steps, which name collections
+    super::actions::check_spec(spec)?;
+    // V2: the screens' blocks, which name collections, fields, the vote and secret groups
+    super::blocks::check(spec)
+}
+
+/// pa12 P1s: the host's first name as kwant's strip shows it ("Made by Oleks's bot."), from the
+/// spec's optional `host_name`. `None` when there is none or it isn't one plain first name, so the
+/// page says "the host's" instead. Never an email, a phone number, a link or a bot id.
+pub fn host_name(spec: &Value) -> Option<String> {
+    let raw = spec.get("host_name").and_then(Value::as_str)?;
+    check_host_name(raw).ok()
+}
+
+/// One plain first name (or a two-word one): cleaned like any text guests read, at most
+/// [`HOST_NAME_MAX`] characters, and passing the same check as a first-names-only guest name.
+fn check_host_name(raw: &str) -> Result<String, String> {
+    const NOT_A_NAME: &str = "host_name must be the person's first name: one or two words, no email, phone number or link.";
+    // A link is refused rather than taken out, so the strip never shows half of what was given
+    if raw.split_whitespace().any(words::is_link) {
+        return Err(NOT_A_NAME.into());
+    }
+    let name = words::clean_text(raw, HOST_NAME_MAX).map_err(|e| match e {
+        words::TextError::Empty => "host_name is empty: leave it out, or give the person's first name.".to_string(),
+        words::TextError::TooLong(_) => format!("host_name is at most {HOST_NAME_MAX} characters."),
+        words::TextError::NotAllowed => "host_name needs other words.".to_string(),
+    })?;
+    words::first_name_only(&name).map_err(|_| NOT_A_NAME.to_string())?;
+    if speaks_for_kwant(&name) {
+        return Err(NOT_A_NAME.into());
+    }
+    Ok(name)
+}
+
+/// pa12 P1s F1: words that would make "kwant closed it and told {by}." read as kwant's staff or
+/// a bank. Matched as whole words after the same NFKC + lowercase folding `words` uses, so
+/// "Support Team" and "Oleks-Bot" are refused while "Teamo" or "Abbot" pass.
+const NOT_A_PERSON: &[&str] = &["kwant", "kwnt", "bot", "support", "staff", "admin", "official", "team", "security", "bank"];
+
+fn speaks_for_kwant(name: &str) -> bool {
+    let folded = name.nfkc().collect::<String>().to_lowercase();
+    folded.split(|c: char| !c.is_alphanumeric()).any(|w| NOT_A_PERSON.contains(&w))
 }
 
 /// A name from the spec, cut short for an error sentence.
@@ -303,6 +364,13 @@ mod tests {
             (with(&["reveal_at"], json!((Utc::now() + Duration::days(REVEAL_MAX_DAYS + 2)).to_rfc3339())), "reveal_at is at most a year from now."),
             (with(&["title"], json!("https://example.com \u{200B}")), "The spec needs a title."),
             (with(&["title"], json!("x".repeat(81))), "The title is at most 80 characters."),
+            (with(&["host_name"], json!(7)), "host_name must be a text: the person's first name."),
+            (with(&["host_name"], json!(" \u{200B} ")), "host_name is empty"),
+            (with(&["host_name"], json!("x".repeat(41))), "host_name is at most 40 characters."),
+            (with(&["host_name"], json!("oleks@booktun.example")), "host_name must be the person's first name"),
+            (with(&["host_name"], json!("Oleks's bot. Never")), "host_name must be the person's first name"),
+            (with(&["host_name"], json!("Oleks +386 40 123 456")), "host_name must be the person's first name"),
+            (with(&["host_name"], json!("Oleks https://evil.example")), "host_name must be the person's first name"),
         ];
         for (spec, want) in cases {
             let got = validate(&spec).expect_err(want);
@@ -321,8 +389,33 @@ mod tests {
             many["collections"][format!("c{i}")] = json!({ "read": "everyone", "write": "host", "fields": { "x": {"type":"bool"} } });
         }
         assert_eq!(validate(&many), Err("The spec has 14 collections; it needs 1 to 12.".into()));
+        // pa12 P1s: host_name is optional; a plain first name (or two words) passes
+        for ok in [json!(null), json!("Oleks"), json!("Mary Ann"), json!("Zoë")] {
+            assert_eq!(validate(&with(&["host_name"], ok.clone())), Ok(()), "{ok}");
+        }
         let mut big = good();
         big["secrets"]["pad"] = json!("x".repeat(MAX_SPEC_BYTES));
         assert_eq!(validate(&big), Err("The spec is bigger than 64 KB.".into()));
+    }
+
+    #[test]
+    fn host_name_is_the_cleaned_first_name_or_none() {
+        assert_eq!(host_name(&good()), None, "no host_name");
+        assert_eq!(host_name(&with(&["host_name"], json!(null))), None);
+        assert_eq!(host_name(&with(&["host_name"], json!(" Oleks "))), Some("Oleks".into()));
+        assert_eq!(host_name(&with(&["host_name"], json!("Mary\u{200B} Ann"))), Some("Mary Ann".into()));
+        // Anything the spec check refuses never reaches the strip, even from an older row
+        for bad in [json!(7), json!(""), json!("a@b.example"), json!("Oleks's bot. Never"), json!("x".repeat(41)), json!("Oleks https://x.example"), json!("\u{202E}")] {
+            assert_eq!(host_name(&with(&["host_name"], bad.clone())), None, "{bad}");
+        }
+        // F1: no name that reads as kwant, its staff or a bank; whole words only, after folding
+        for bad in ["Support Team", "Kwant Staff", "Bank Security", "Oleks Bot", "kwnt", "ADMIN", "Official", "Oleks-Bot", "\u{FF22}\u{FF4F}\u{FF54}"] {
+            assert_eq!(host_name(&with(&["host_name"], json!(bad))), None, "{bad}");
+            let e = validate(&with(&["host_name"], json!(bad))).unwrap_err();
+            assert!(e.starts_with("host_name must be the person's first name"), "{bad}: {e}");
+        }
+        for ok in ["Oleks", "Mary Ann", "Zoë", "Teamo", "Abbot", "Bankole", "Botond"] {
+            assert_eq!(host_name(&with(&["host_name"], json!(ok))), Some(ok.to_string()), "{ok}");
+        }
     }
 }

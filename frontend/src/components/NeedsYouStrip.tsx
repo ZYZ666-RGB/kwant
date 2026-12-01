@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, Check, ChevronLeft, ChevronRight, Globe, Hand, Inbox, Loader2, Play, Plug, RotateCcw, Square, type LucideIcon } from 'lucide-react';
+import { ArrowUp, Check, ChevronLeft, ChevronRight, Globe, Hand, Inbox, Loader2, Play, Plug, Reply, RotateCcw, Square, type LucideIcon } from 'lucide-react';
 import type { AwayItem } from '../away';
 import { approvalLine } from '../approvals';
 import { localClock } from '../clock';
@@ -9,6 +9,7 @@ import {
   RESOLVES,
   RUN_AGAIN_SKIPPED,
   actionName,
+  replyButtonLabel,
   askAction,
   askHint,
   askKind,
@@ -67,6 +68,7 @@ const ICON: Record<AskAction, LucideIcon> = {
   browser: Globe,
   tools: Plug,
   run_again: RotateCcw,
+  reply: Reply,
 };
 
 /** How long a sent Retry / Continue / Ask again waits for the close event before its button comes back. */
@@ -210,7 +212,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
     const fresh = asks.find((a) => !was.ids.has(a.id));
     if (fresh) {
       const act = askAction(fresh);
-      say(`${fresh.kwant_name} needs you: ${act ? ACTION_LABEL[act] : canClear(fresh) ? 'Done, clear it' : `write to ${fresh.kwant_name}`}`);
+      say(`${fresh.kwant_name} needs you: ${act === 'reply' ? actionName('reply', fresh.kwant_name) : act ? ACTION_LABEL[act] : canClear(fresh) ? 'Done, clear it' : `write to ${fresh.kwant_name}`}`);
     }
   }, [asks, hereKey]);
   const live = (
@@ -271,6 +273,8 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const act = async () => {
     if (actLock.current || clearLock.current || leaving || !action) return;
     if (gone) return onOpenInbox?.(item);
+    // A bot blocked on the person's answer: nothing to send, the answer goes in the message box (bot-remembers-minors d).
+    if (action === 'reply') return focusComposer();
     actLock.current = true;
     setError(null);
     setSent(false);
@@ -318,7 +322,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const btnH = phone ? 'h-11 text-[14px]' : 'h-8';
   const Icon = gone ? Inbox : started ? Check : action ? ICON[action] : null;
   const busyAct = acting && resolving;
-  const label = gone ? 'Open in Inbox' : action ? (busyAct ? BUSY_LABEL[action] ?? ACTION_LABEL[action] : started ? 'Started' : ACTION_LABEL[action]) : '';
+  const label = gone ? 'Open in Inbox' : action === 'reply' ? replyButtonLabel(bot, phone) : action ? (busyAct ? BUSY_LABEL[action] ?? ACTION_LABEL[action] : started ? 'Started' : ACTION_LABEL[action]) : '';
   // After a 409 switch: why Done went away (Mira's fix 5).
   const switchedHint =
     switched === 'answer'

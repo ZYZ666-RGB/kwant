@@ -1,0 +1,5 @@
+# The FFmpeg that kwant ships in the Docker image and the Mac app (watch-videos part B).
+# Release tarball from https://ffmpeg.org/releases/, signature checked against FFmpeg's release key
+# (FCF9 86EA 15E6 E293 A564 4F10 B432 2F04 D676 58D8) when the pin was set. Bump both lines together.
+FFMPEG_VERSION=9.0.3
+FFMPEG_SHA256=ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da

@@ -16,6 +16,12 @@ RUN npm run build
 FROM rust:1-bookworm AS build
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
+COPY build.rs build_manual.rs ./
+COPY packs packs
+# build.rs builds the kwant manual (kwant_help) from these: the features registry, the docs pages, What's new
+COPY docs/manual docs/manual
+COPY site-src site-src
+COPY frontend/src/whatsnew frontend/src/whatsnew
 COPY src src
 COPY docker docker
 COPY --from=web /app/frontend/dist frontend/dist
@@ -44,6 +50,29 @@ RUN set -eu; mkdir -p /opt/clis/bin; \
     fi; \
     ls /opt/clis/bin
 
+# ffmpeg and ffprobe, so bots can look inside videos (src/server/video.rs): FFmpeg from the pinned
+# release tarball, checked by sha256, LGPL, with only the formats kwant reads (packaging/ffmpeg/build.sh).
+# Runs on the build platform and cross-compiles for the target, so the arm64 image never compiles under
+# QEMU; a cross build still installs the native gcc, which configure uses as host_cc for its build-time
+# tools ("Host compiler lacks C11 support" without it). Debian's own `ffmpeg --no-install-recommends`
+# would add 186 packages, 387 MB (Nov 29 2026).
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS ffmpeg
+ARG TARGETARCH
+ARG BUILDARCH
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) triple=x86-64-linux-gnu ;; \
+      arm64) triple=aarch64-linux-gnu ;; \
+      *) echo "no ffmpeg build for $TARGETARCH (amd64, arm64)" >&2; exit 1 ;; \
+    esac; \
+    if [ "$TARGETARCH" = "$BUILDARCH" ]; then cc="gcc libc6-dev"; else cc="gcc libc6-dev gcc-$triple libc6-dev-$TARGETARCH-cross"; fi; \
+    apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl xz-utils make $cc \
+      $(if [ "$TARGETARCH" = amd64 ]; then echo nasm; fi) \
+ && rm -rf /var/lib/apt/lists/*
+COPY packaging/ffmpeg /src/ffmpeg
+RUN /src/ffmpeg/build.sh "linux-$TARGETARCH" /opt/ffmpeg
+
 FROM debian:bookworm-slim AS runtime
 ARG KWNT_CLIS=""
 # kwnt needs CA certificates, and git (2.31+) with ssh for Dev mode, which reads every watched repo
@@ -55,6 +84,8 @@ RUN apt-get update \
  && useradd --uid 10001 --create-home --home-dir /home/kwnt --shell /bin/bash kwnt \
  && mkdir -p /data && chown kwnt:kwnt /data
 COPY --from=clis /opt/clis /opt/clis
+COPY --from=ffmpeg /opt/ffmpeg/ffmpeg /opt/ffmpeg/ffprobe /usr/local/bin/
+COPY --from=ffmpeg /opt/ffmpeg/LICENSE-ffmpeg.txt /usr/share/doc/kwant/LICENSE-ffmpeg.txt
 COPY docker/kwnt-entrypoint.sh /usr/local/bin/kwnt-entrypoint
 RUN chmod 755 /usr/local/bin/kwnt-entrypoint
 ENV PATH=/opt/clis/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \

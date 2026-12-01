@@ -193,13 +193,14 @@ pub fn reminder_text(question: &str) -> String {
     format!("Still waiting on you: “{q}{more}”. Answer here when you can.")
 }
 
-/// The body of a waiting-on-you reminder's push (pushes-say-what): its question card's text and
-/// choices, else the question the reply asked, else "Open the chat to answer.".
+/// The body of a waiting-on-you reminder's push (pushes-say-what): its question card's choices
+/// and then its text (question-push-choices-first C2: the title has no question in it, so the body
+/// keeps it, but the choices lead), else the question the reply asked, else "Open the chat to answer.".
 fn reminder_push_body(w: &WaitingItem, card: Option<&crate::db::questions::Question>) -> String {
     match card {
-        Some(q) => super::questions::push_body(&q.question, &q.choice_list()),
+        Some(q) => super::questions::choices_first_body(&q.question, &q.choice_list()),
         None if w.kind.is_none() && !w.question.trim().is_empty() => super::questions::push_body(&w.question, &[]),
-        None => "Open the chat to answer.".into(),
+        None => super::questions::OPEN_TO_ANSWER.into(),
     }
 }
 
@@ -476,7 +477,7 @@ mod tests {
             checked: None,
             answered_via: None,
         };
-        assert_eq!(reminder_push_body(&item("Hotel budget?", None), Some(&card)), "Hotel budget? · €20 / €30 / No limit");
+        assert_eq!(reminder_push_body(&item("Hotel budget?", None), Some(&card)), "€20 / €30 / No limit · Hotel budget?");
         assert_eq!(reminder_push_body(&item("Which city first?", None), None), "Which city first?");
         assert_eq!(reminder_push_body(&item("", None), None), "Open the chat to answer.");
         assert_eq!(reminder_push_body(&item("The build stopped.", Some("stopped")), None), "Open the chat to answer.");

@@ -1,0 +1,26 @@
+{
+  "version": "0.9.61",
+  "date": "2026-11-29",
+  "highlights": [
+    {
+      "id": "phone-day-minors-pixel",
+      "title": "Phone notices sit above the message box",
+      "text": "On a phone, notices no longer cover the message box, an attached photo shows a small preview, and the thread's top row steps aside while the keyboard is up.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "memory-panel-find",
+      "title": "Find a note in a bot's memory",
+      "text": "A bot's Memory tab has a “Find a note” box once it holds more than 8 notes. A note you just edited now sits right under your pinned notes, so it's easy to find again.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "A bot whose AI has sent nothing for 3 minutes now says \"No word from Claude · <time>\" in the sidebar, not \"Working\".",
+    "A usage-limit retry 2 days or more away now says \"in about 3 days\" instead of \"in about 65 h\".",
+    "Question notifications show the question in the title and the choices first, so a collapsed notification still shows what you can answer.",
+    "A shared fact a bot proposes reaches other bots only once you confirm it, and you get a notification when one is proposed."
+  ]
+}

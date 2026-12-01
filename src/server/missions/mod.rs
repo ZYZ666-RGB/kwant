@@ -846,6 +846,44 @@ pub fn blocked_line(title: &str, reason: Option<&str>) -> String {
     }
 }
 
+/// The chat line for a task that ended failed. One a usage limit stopped (`why`, the reason it
+/// failed, classed `quota` like AutoFix classes it) didn't fail a check: it says who hit the limit
+/// and that Retry sends it again, back to `lead` (Mira's phone-day pass, fix #2). `bot`: the
+/// task owner's name; `lead`: who gets the result, left out when it's the owner itself.
+pub fn failed_line(title: &str, attempts: i64, why: Option<&str>, bot: Option<&str>, lead: Option<&str>) -> String {
+    if !why.is_some_and(|w| autofix::classify("handoff", "error", w) == "quota") {
+        return format!("Failed: \"{title}\" didn't pass its checks after {attempts} attempts. Retry it on the board.");
+    }
+    let who = match bot {
+        Some(b) => b.to_string(),
+        None => format!("\"{title}\""),
+    };
+    match lead.filter(|l| Some(*l) != bot) {
+        Some(lead) => format!("Stopped: {who} hit a usage limit. Retry sends it again and the result goes back to {lead}."),
+        None => format!("Stopped: {who} hit a usage limit. Retry sends it again."),
+    }
+}
+
+/// Why `task` last moved to failed: the reason of that move (a hand-off's error), if any.
+async fn failed_reason(state: &AppState, task: &Task) -> Option<String> {
+    let events = state.db.task_events(&task.id, 50).await.ok()?;
+    let e = events.iter().rev().find(|e| e.to_state.as_deref() == Some("failed"))?;
+    e.detail_value()["reason"].as_str().map(str::to_string)
+}
+
+/// Who gets `task`'s result: its mission's lead, else the lead of the hand-off it tracks.
+async fn lead_of(state: &AppState, task: &Task, m: Option<&Mission>) -> Option<String> {
+    let id = match m {
+        Some(m) => Some(m.lead_kwant_id.clone()),
+        None if task.source_kind == "delegation" => match &task.source_id {
+            Some(d) => state.db.get_delegation(d).await.ok().flatten().map(|d| d.lead_kwant_id),
+            None => None,
+        },
+        None => None,
+    }?;
+    name_of(state, Some(&id)).await
+}
+
 async fn task_chat_line(state: &AppState, t: &Task, m: Option<&Mission>) {
     // A routine's run already tells the person (its notice and Inbox item, once per failure); a
     // board line would repeat it on every attempt and point at a board they never opened
@@ -854,7 +892,12 @@ async fn task_chat_line(state: &AppState, t: &Task, m: Option<&Mission>) {
     }
     let text = match t.state.as_str() {
         "verified" => format!("Verified: \"{}\" passed its checks.", t.title),
-        "failed" => format!("Failed: \"{}\" didn't pass its checks after {} attempts. Retry it on the board.", t.title, t.attempts),
+        "failed" => {
+            let why = failed_reason(state, t).await;
+            let bot = name_of(state, t.owner_kwant_id.as_deref()).await;
+            let lead = lead_of(state, t, m).await;
+            failed_line(&t.title, t.attempts, why.as_deref(), bot.as_deref(), lead.as_deref())
+        }
         "blocked" => blocked_line(&t.title, t.blocked_reason.as_deref()),
         _ => return,
     };
@@ -989,7 +1032,7 @@ fn validate_waiting(spec: &Value) -> Result<(), String> {
 pub async fn bot_in_space(state: &AppState, space: &SpaceId, who: &str) -> Option<crate::db::models::Kwant> {
     let who = who.trim().trim_start_matches('@');
     let bots = state.db.list_kwants(space).await.ok()?;
-    bots.iter().find(|k| k.id == who).or_else(|| bots.iter().find(|k| k.name.eq_ignore_ascii_case(who))).cloned()
+    bots.iter().find(|k| k.id == who).or_else(|| bots.iter().find(|k| crate::router::tags::answers_to(&k.name, who))).cloned()
 }
 
 /// Creates a mission and its tasks (backlog, or ready when active and free of dependencies).
@@ -1213,6 +1256,34 @@ pub async fn task_folder_in(db: &crate::db::Database, data_dir: &std::path::Path
 mod tests {
     use super::*;
     use chrono::Utc;
+
+    #[test]
+    fn a_failure_a_usage_limit_caused_says_who_hit_it_and_where_retry_goes() {
+        // limit-stop-says-so: kwant's own lines for a usage limit, as a hand-off's error carries them
+        let limits = [
+            "Every model is out until 02:09 CET.",
+            "Every model is out until 02:09 CET; I'll answer then.",
+            "⚠️ [Researcher] The claude account \"Work\" is out of usage until 01:13 CET. Add another account under Settings › This space › Accounts, or wait for the limit to reset.",
+            "Claude AI usage limit reached|1792162800",
+        ];
+        for why in limits {
+            assert_eq!(
+                failed_line("Compare three venues", 0, Some(why), Some("Researcher"), Some("Assistant")),
+                "Stopped: Researcher hit a usage limit. Retry sends it again and the result goes back to Assistant.",
+                "{why}"
+            );
+            // No lead, or the bot is its own lead: nothing to say about where it goes
+            for lead in [None, Some("Researcher")] {
+                assert_eq!(failed_line("Compare three venues", 0, Some(why), Some("Researcher"), lead), "Stopped: Researcher hit a usage limit. Retry sends it again.", "{why} {lead:?}");
+            }
+            assert_eq!(failed_line("Compare three venues", 0, Some(why), None, None), "Stopped: \"Compare three venues\" hit a usage limit. Retry sends it again.");
+        }
+        // Any other failure keeps today's line
+        let today = "Failed: \"Compare three venues\" didn't pass its checks after 2 attempts. Retry it on the board.";
+        for why in [None, Some("the CLI exited"), Some("kwnt restarted twice while the hand-off ran"), Some("stream error: rate-limiting (HTTP 429)"), Some("Not logged in · Please run /login")] {
+            assert_eq!(failed_line("Compare three venues", 2, why, Some("Researcher"), Some("Assistant")), today, "{why:?}");
+        }
+    }
 
     #[test]
     fn wait_fields_have_bounds_and_defaults() {

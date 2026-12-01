@@ -604,6 +604,8 @@ async fn only_the_hosts_confirm_makes_a_booking_confirmed() {
 #[tokio::test]
 async fn a_guest_never_sees_another_guests_booking() {
     let d = setup().await;
+    // The guest port opens with the first pocket (pocket-default-on), so read it after making one
+    let (code, host) = booking_desk(&d, two_slots()).await;
     let addr = d
         .env
         .state
@@ -611,7 +613,6 @@ async fn a_guest_never_sees_another_guests_booking() {
         .listener
         .addr()
         .expect("the guest listener runs");
-    let (code, host) = booking_desk(&d, two_slots()).await;
     let (ann, ann_key) = joined(&d, &code, "Annabel").await;
     let (_, ben_key) = joined(&d, &code, "Ben").await;
     let mut ben_ws = ws_connect(

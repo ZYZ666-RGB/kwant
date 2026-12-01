@@ -48,6 +48,17 @@ pub const OPENAI_MIN_COSINE: f32 = 0.25;
 /// unrelated text 0.3–0.4, so a lower floor keeps every note; any other local model gets this,
 /// the stricter of the two.
 pub const LOCAL_MIN_COSINE: f32 = 0.5;
+/// bot-remembers-minors: when a search's words found notes, a note found only by meaning must
+/// score this much above [`OPENAI_MIN_COSINE`] to stay (0.40 in all). `text-embedding-3-small`
+/// scores a loosely related note (same shop, other topic: "cold brew" for "price list") 0.25–0.4
+/// and a real paraphrase 0.45 or more, so 0.40 keeps paraphrases and drops the loose ones that
+/// only crowd a keyword answer. With no keyword hit the plain floor applies: by meaning is then
+/// all there is.
+pub const OPENAI_WITH_WORDS_MARGIN: f32 = 0.15;
+/// The same margin for a local model (0.60 in all). A local model's related scores sit between its
+/// 0.5 floor and 1.0, a narrower band than OpenAI's 0.25–1.0, so the margin is the same share of
+/// it: a fifth of the way from the floor to 1.0 (0.15 / 0.75 = 0.10 / 0.50).
+pub const LOCAL_WITH_WORDS_MARGIN: f32 = 0.1;
 
 /// Where a space's embeddings come from.
 #[derive(Clone, PartialEq)]
@@ -82,6 +93,16 @@ impl EmbedSource {
             EmbedSource::OpenAi { .. } => OPENAI_MIN_COSINE,
             EmbedSource::Ollama { .. } => LOCAL_MIN_COSINE,
         }
+    }
+
+    /// The lowest cosine a note found only by meaning needs when the search's words also found
+    /// notes: [`min_cosine`](Self::min_cosine) plus this model's margin.
+    pub fn with_words_min_cosine(&self) -> f32 {
+        self.min_cosine()
+            + match self {
+                EmbedSource::OpenAi { .. } => OPENAI_WITH_WORDS_MARGIN,
+                EmbedSource::Ollama { .. } => LOCAL_WITH_WORDS_MARGIN,
+            }
     }
 
     /// Cooldown key: one per provider endpoint, never containing the key.
@@ -335,13 +356,8 @@ pub async fn search(state: &AppState, kwant_id: &str, q: &str, limit: i64) -> Re
     };
     let by_words: Vec<Memory> = db.search_memories(kwant_id, q, CANDIDATES as i64).await?;
     let word_ids: Vec<String> = by_words.iter().map(|m| m.id.clone()).collect();
-    let mut by_meaning: Vec<(f32, &String)> = vectors
-        .iter()
-        .map(|(id, v)| (cosine(&query_vec, v), id))
-        .filter(|(c, _)| *c >= source.min_cosine())
-        .collect();
-    by_meaning.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    let meaning_ids: Vec<String> = by_meaning.into_iter().take(CANDIDATES).map(|(_, id)| id.clone()).collect();
+    let scored: Vec<(f32, &String)> = vectors.iter().map(|(id, v)| (cosine(&query_vec, v), id)).collect();
+    let meaning_ids = meaning_candidates(scored, &word_ids, &source);
     let merged = rrf(&[&word_ids, &meaning_ids]);
     let mut by_id: HashMap<String, Memory> = by_words.into_iter().map(|m| (m.id.clone(), m)).collect();
     if merged.iter().any(|id| !by_id.contains_key(id)) {
@@ -350,6 +366,18 @@ pub async fn search(state: &AppState, kwant_id: &str, q: &str, limit: i64) -> Re
         }
     }
     Ok(merged.into_iter().filter_map(|id| by_id.remove(&id)).take(limit).collect())
+}
+
+/// The by-meaning candidates, best first, at most [`CANDIDATES`]: notes at or above the model's
+/// floor. When `word_ids` (the keyword hits) isn't empty, a note that only meaning found also needs
+/// [`EmbedSource::with_words_min_cosine`]; a keyword hit keeps its by-meaning rank whatever it scores
+/// above the floor.
+fn meaning_candidates(mut scored: Vec<(f32, &String)>, word_ids: &[String], source: &EmbedSource) -> Vec<String> {
+    let floor = source.min_cosine();
+    let alone_floor = if word_ids.is_empty() { floor } else { source.with_words_min_cosine() };
+    scored.retain(|(c, id)| *c >= floor && (*c >= alone_floor || word_ids.contains(*id)));
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.into_iter().take(CANDIDATES).map(|(_, id)| id.clone()).collect()
 }
 
 /// Starts a background fill of the kwant's missing or stale vectors, unless one is running.
@@ -489,6 +517,26 @@ mod tests {
             let local = EmbedSource::Ollama { root: "http://o".into(), model: model.into() };
             assert_eq!(local.min_cosine(), 0.5, "{model}: the stricter floor");
         }
+    }
+
+    #[test]
+    fn a_meaning_only_note_needs_the_margin_when_words_matched() {
+        let openai = EmbedSource::OpenAi { base: "https://x".into(), key: "k".into() };
+        let local = EmbedSource::Ollama { root: "http://o".into(), model: "nomic-embed-text".into() };
+        assert!((openai.with_words_min_cosine() - 0.40).abs() < 1e-6);
+        assert!((local.with_words_min_cosine() - 0.60).abs() < 1e-6);
+        // The same share of each model's band, a fifth of the way from its floor to 1.0
+        for s in [&openai, &local] {
+            let share = (s.with_words_min_cosine() - s.min_cosine()) / (1.0 - s.min_cosine());
+            assert!((share - 0.2).abs() < 1e-6, "{s:?}: {share}");
+        }
+        let ids: Vec<String> = ["kw", "weak", "strong", "kw-weak", "below"].map(String::from).to_vec();
+        // On OpenAI's scale: "weak" is related (above 0.25) but under 0.40
+        let scored = || vec![(0.9, &ids[0]), (0.3, &ids[1]), (0.55, &ids[2]), (0.28, &ids[3]), (0.1, &ids[4])];
+        let words = vec![ids[0].clone(), ids[3].clone()];
+        assert_eq!(meaning_candidates(scored(), &words, &openai), ["kw", "strong", "kw-weak"], "a keyword hit keeps its rank");
+        assert_eq!(meaning_candidates(scored(), &[], &openai), ["kw", "strong", "weak", "kw-weak"], "no keyword hit: the plain floor");
+        assert_eq!(meaning_candidates(scored(), &words, &local), ["kw"], "local floor 0.5, alone 0.6");
     }
 
     #[test]
